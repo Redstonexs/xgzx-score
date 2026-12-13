@@ -22,6 +22,9 @@ concurrency:
   group: release-tags
   cancel-in-progress: false
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   release:
     name: Build Binaries & GitHub Release
