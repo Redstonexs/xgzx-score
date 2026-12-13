@@ -82,6 +82,20 @@ export function ScoresTab({ onUnauthorized, onConfigChanged, readOnly = false }:
   }, [onUnauthorized, showToast]);
 
   useEffect(() => {
+    void fetchSnapshot();
+  }, [fetchSnapshot]);
+
+  useEffect(() => {
+    if (sseStatus === "connected") return;
+    const timer = window.setInterval(() => {
+      void fetchSnapshot();
+    }, 5000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [sseStatus, fetchSnapshot]);
+
+  useEffect(() => {
     let closed = false;
     setSSEStatus("connecting");
     const es = new EventSource("/api/admin/scores/stream", { withCredentials: true });
@@ -228,8 +242,10 @@ export function ScoresTab({ onUnauthorized, onConfigChanged, readOnly = false }:
             {sseStatus === "connected"
               ? "实时推送已连接"
               : sseStatus === "connecting"
-                ? "正在连接推送..."
-                : "推送已断开"}
+                ? snapshot
+                  ? "自动刷新中（连接推送...）"
+                  : "正在连接推送..."
+                : "自动刷新中（推送已断开）"}
           </Badge>
           {sseStatus === "disconnected" && (
             <Button
