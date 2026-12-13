@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +13,32 @@ import (
 
 	"github.com/Redstonexs/xgzx-score/internal/domain"
 	"github.com/Redstonexs/xgzx-score/internal/service"
+	"github.com/Redstonexs/xgzx-score/internal/store"
 	"github.com/google/uuid"
 )
+
+type authUserCtxKey struct{}
+
+func withAuthUser(ctx context.Context, user *domain.AdminUser) context.Context {
+	return context.WithValue(ctx, authUserCtxKey{}, user)
+}
+
+func authUserFromContext(ctx context.Context) (*domain.AdminUser, bool) {
+	u, ok := ctx.Value(authUserCtxKey{}).(*domain.AdminUser)
+	return u, ok && u != nil
+}
+
+func serializeAdminUser(u domain.AdminUser) map[string]any {
+	return map[string]any{
+		"id":           u.ID,
+		"username":     u.Username,
+		"display_name": u.DisplayName,
+		"role":         u.Role,
+		"is_active":    u.IsActive,
+		"created_at":   u.CreatedAt,
+		"updated_at":   u.UpdatedAt,
+	}
+}
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
@@ -39,22 +64,49 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-func (s *Server) isAuthenticated(r *http.Request) bool {
+func (s *Server) authenticateUser(r *http.Request) (*domain.AdminUser, bool) {
 	cookie, err := r.Cookie(service.AdminSessionCookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		return false
+		return nil, false
 	}
-	cfg, err := s.store.GetSiteConfig(r.Context())
+	uid, ver, err := s.sessions.ParseAndVerify(cookie.Value)
 	if err != nil {
-		return false
+		return nil, false
 	}
-	return s.sessions.Verify(cookie.Value, cfg.PasswordVersion) == nil
+
+	var user domain.AdminUser
+	if uid > 0 {
+		user, err = s.store.GetAdminUserByID(r.Context(), uid)
+	} else {
+		user, err = s.store.GetSuperAdmin(r.Context())
+	}
+	if err != nil || !user.IsActive || user.PasswordVersion != ver {
+		return nil, false
+	}
+	return &user, true
 }
 
-func (s *Server) requireAdmin(next http.Handler) http.Handler {
+func (s *Server) isAuthenticated(r *http.Request) bool {
+	_, ok := s.authenticateUser(r)
+	return ok
+}
+
+func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.isAuthenticated(r) {
+		user, ok := s.authenticateUser(r)
+		if !ok {
 			writeError(w, http.StatusUnauthorized, "未登录或登录已过期，请重新登录")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(withAuthUser(r.Context(), user)))
+	})
+}
+
+func (s *Server) requireManager(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, ok := authUserFromContext(r.Context())
+		if !ok || (user.Role != domain.UserRoleSuperAdmin && user.Role != domain.UserRoleAdmin) {
+			writeError(w, http.StatusForbidden, "权限不足，仅管理员可执行此操作")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -68,6 +120,7 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -75,27 +128,47 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Password) == "" {
-		writeError(w, http.StatusBadRequest, "请输入管理员密码")
+		writeError(w, http.StatusBadRequest, "请输入登录密码")
 		return
 	}
 
-	cfg, err := s.store.GetSiteConfig(r.Context())
+	uname := strings.ToLower(strings.TrimSpace(req.Username))
+	var (
+		user domain.AdminUser
+		err  error
+	)
+	if uname == "" {
+		user, err = s.store.GetSuperAdmin(r.Context())
+	} else {
+		user, err = s.store.GetAdminUserByUsername(r.Context(), uname)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
+		return
+	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "读取站点配置失败")
+		writeError(w, http.StatusInternalServerError, "查询账号信息失败")
 		return
 	}
-	if !service.CheckPassword(cfg.AdminPasswordHash, req.Password) {
-		writeError(w, http.StatusUnauthorized, "管理员密码错误")
+	if !service.CheckPassword(user.PasswordHash, req.Password) {
+		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
+		return
+	}
+	if !user.IsActive {
+		writeError(w, http.StatusForbidden, "该账号已被禁用，请联系超级管理员")
 		return
 	}
 
-	tok, err := s.sessions.Issue(cfg.PasswordVersion)
+	tok, err := s.sessions.IssueUser(user.ID, user.PasswordVersion)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "创建会话失败")
 		return
 	}
 	s.setSessionCookie(w, tok)
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"user":          serializeAdminUser(user),
+	})
 }
 
 func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
@@ -104,12 +177,25 @@ func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminMe(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.authenticateUser(r)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated": false,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"authenticated": s.isAuthenticated(r),
+		"authenticated": true,
+		"user":          serializeAdminUser(*user),
 	})
 }
 
 func (s *Server) handleChangeAdminPassword(w http.ResponseWriter, r *http.Request) {
+	user, ok := authUserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "未登录或登录已过期")
+		return
+	}
 	var req struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
@@ -123,12 +209,7 @@ func (s *Server) handleChangeAdminPassword(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	cfg, err := s.store.GetSiteConfig(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "读取配置失败")
-		return
-	}
-	if !service.CheckPassword(cfg.AdminPasswordHash, req.CurrentPassword) {
+	if !service.CheckPassword(user.PasswordHash, req.CurrentPassword) {
 		writeError(w, http.StatusForbidden, "当前密码不正确")
 		return
 	}
@@ -138,20 +219,20 @@ func (s *Server) handleChangeAdminPassword(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "密码加密失败")
 		return
 	}
-	newVer, err := s.store.UpdateAdminPassword(r.Context(), hash)
+	newVer, err := s.store.UpdateOwnPassword(r.Context(), user.ID, hash)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "更新密码失败")
+		writeStoreError(w, err, "更新密码失败")
 		return
 	}
 
-	tok, err := s.sessions.Issue(newVer)
+	tok, err := s.sessions.IssueUser(user.ID, newVer)
 	if err == nil {
 		s.setSessionCookie(w, tok)
 	}
 	s.hub.NotifyAuth()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"message": "管理员密码已更新",
+		"message": "登录密码已更新",
 	})
 }
 

@@ -16,6 +16,17 @@ export type RadixAccentColor =
 export type ScoringMode = "default" | "score" | "vote";
 export type EffectiveScoringMode = "score" | "vote";
 export type ScoreValueType = "integer" | "decimal" | "integer_decimal";
+export type UserRole = "super_admin" | "admin" | "viewer";
+
+export interface AdminUser {
+  id: number;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface PublicSiteConfig {
   site_name: string;

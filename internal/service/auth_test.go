@@ -44,3 +44,31 @@ func TestRateLimiter(t *testing.T) {
 		t.Fatal("different IP should pass")
 	}
 }
+
+func TestUserSessionIssueAndParse(t *testing.T) {
+	mgr := NewSessionManager("super-secret-key-for-testing", time.Hour)
+
+	tok, err := mgr.IssueUser(42, 3)
+	if err != nil {
+		t.Fatalf("IssueUser failed: %v", err)
+	}
+	uid, ver, err := mgr.ParseAndVerify(tok)
+	if err != nil {
+		t.Fatalf("ParseAndVerify failed: %v", err)
+	}
+	if uid != 42 || ver != 3 {
+		t.Fatalf("expected uid=42 ver=3, got uid=%d ver=%d", uid, ver)
+	}
+
+	legacyTok, err := mgr.Issue(5)
+	if err != nil {
+		t.Fatalf("Issue failed: %v", err)
+	}
+	uid, ver, err = mgr.ParseAndVerify(legacyTok)
+	if err != nil {
+		t.Fatalf("ParseAndVerify legacy failed: %v", err)
+	}
+	if uid != 0 || ver != 5 {
+		t.Fatalf("expected uid=0 ver=5 for legacy token, got uid=%d ver=%d", uid, ver)
+	}
+}

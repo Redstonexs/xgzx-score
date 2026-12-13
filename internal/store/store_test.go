@@ -713,3 +713,90 @@ func TestRound3StoreInvariants(t *testing.T) {
 		}
 	})
 }
+
+func TestAdminUsersAndSuperAdminProtection(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	if _, err := st.EnsureDefaultSiteConfig(ctx, "init-pass"); err != nil {
+		t.Fatalf("EnsureDefaultSiteConfig failed: %v", err)
+	}
+	cfg, err := st.GetSiteConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetSiteConfig failed: %v", err)
+	}
+
+	superUser, err := st.GetSuperAdmin(ctx)
+	if err != nil {
+		t.Fatalf("GetSuperAdmin failed: %v", err)
+	}
+	if superUser.Username != "admin" || superUser.Role != domain.UserRoleSuperAdmin || !superUser.IsActive {
+		t.Fatalf("unexpected super admin: %+v", superUser)
+	}
+	if superUser.PasswordHash != cfg.AdminPasswordHash || superUser.PasswordVersion != cfg.PasswordVersion {
+		t.Fatalf("expected super admin hash/version synced with site_config")
+	}
+
+	// Super admin cannot be deleted, demoted, disabled, or password-reset via UpdateAdminUser.
+	if _, err := st.DeleteAdminUser(ctx, superUser.ID); err == nil {
+		t.Fatal("expected deleting super_admin to fail")
+	} else {
+		var re *RequestError
+		if !errors.As(err, &re) || re.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 deleting super_admin, got %v", err)
+		}
+	}
+	demoteRole := domain.UserRoleAdmin
+	if _, _, err := st.UpdateAdminUser(ctx, superUser.ID, nil, &demoteRole, nil, nil); err == nil {
+		t.Fatal("expected demoting super_admin to fail")
+	}
+	inactive := false
+	if _, _, err := st.UpdateAdminUser(ctx, superUser.ID, nil, nil, &inactive, nil); err == nil {
+		t.Fatal("expected disabling super_admin to fail")
+	}
+
+	// Create viewer and admin users.
+	teach, err := st.CreateAdminUser(ctx, "Teach", "教师账号", domain.UserRoleViewer, "hash-teach")
+	if err != nil {
+		t.Fatalf("CreateAdminUser teach failed: %v", err)
+	}
+	if teach.Username != "teach" || teach.Role != domain.UserRoleViewer {
+		t.Fatalf("unexpected teach user: %+v", teach)
+	}
+	if _, err := st.CreateAdminUser(ctx, "teach", "dup", domain.UserRoleViewer, "hash"); err == nil {
+		t.Fatal("expected duplicate username conflict")
+	}
+
+	coAdmin, err := st.CreateAdminUser(ctx, "coadmin", "副管理员", domain.UserRoleAdmin, "hash-co")
+	if err != nil {
+		t.Fatalf("CreateAdminUser coAdmin failed: %v", err)
+	}
+
+	// Changing role bumps PasswordVersion and reports authChanged=true.
+	newRole := domain.UserRoleAdmin
+	updatedTeach, authChanged, err := st.UpdateAdminUser(ctx, teach.ID, nil, &newRole, nil, nil)
+	if err != nil || !authChanged || updatedTeach.PasswordVersion != teach.PasswordVersion+1 {
+		t.Fatalf("expected role update authChanged=true and version bump, err=%v changed=%v user=%+v", err, authChanged, updatedTeach)
+	}
+
+	// Own password change bumps PasswordVersion; UpdateAdminPassword syncs super_admin + site_config.
+	if _, err := st.UpdateOwnPassword(ctx, coAdmin.ID, "hash-co-2"); err != nil {
+		t.Fatalf("UpdateOwnPassword failed: %v", err)
+	}
+	coAfter, err := st.GetAdminUserByID(ctx, coAdmin.ID)
+	if err != nil || coAfter.PasswordVersion != coAdmin.PasswordVersion+1 || coAfter.PasswordHash != "hash-co-2" {
+		t.Fatalf("unexpected coAfter: err=%v user=%+v", err, coAfter)
+	}
+
+	if _, err := st.UpdateAdminPassword(ctx, "new-super-hash"); err != nil {
+		t.Fatalf("UpdateAdminPassword failed: %v", err)
+	}
+	superAfter, err := st.GetSuperAdmin(ctx)
+	if err != nil || superAfter.PasswordHash != "new-super-hash" || superAfter.PasswordVersion != superUser.PasswordVersion+1 {
+		t.Fatalf("expected super_admin synced with UpdateAdminPassword, err=%v user=%+v", err, superAfter)
+	}
+
+	if deletedName, err := st.DeleteAdminUser(ctx, teach.ID); err != nil || deletedName != "teach" {
+		t.Fatalf("expected deleting teach to succeed, got name=%q err=%v", deletedName, err)
+	}
+}

@@ -13,7 +13,7 @@ import {
   Text,
   TextField,
 } from "@radix-ui/themes";
-import { AlertCircle, ArrowLeft, Eye, EyeOff, Lock, LogIn } from "lucide-react";
+import { AlertCircle, ArrowLeft, Eye, EyeOff, Lock, LogIn, User } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { useSite } from "../contexts/SiteContext";
 import { AppearanceToggle } from "../components/AppearanceToggle";
@@ -21,6 +21,7 @@ import { AppearanceToggle } from "../components/AppearanceToggle";
 export function AdminLoginPage() {
   const navigate = useNavigate();
   const { config } = useSite();
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -44,13 +45,13 @@ export function AdminLoginPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!password.trim()) {
-      setError("请输入管理员密码");
+      setError("请输入登录密码");
       return;
     }
     setLoading(true);
     setError("");
     try {
-      await api.adminLogin(password);
+      await api.adminLogin(username.trim(), password);
       navigate("/manage/dashboard", { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -85,24 +86,45 @@ export function AdminLoginPage() {
                 variant="soft"
                 fallback={<Lock size={24} />}
               />
-              <Heading size="6">{config.site_name} · 管理后台</Heading>
+              <Heading size="6">{config.site_name} · 后台登录</Heading>
               <Text size="2" color="gray">
-                请输入管理员密码进入控制台
+                请输入用户名和密码进入控制台
               </Text>
             </Flex>
 
             <form onSubmit={(e) => void handleSubmit(e)}>
               <Flex direction="column" gap="3">
                 <Flex direction="column" gap="1">
+                  <Text as="label" htmlFor="admin-username" size="2" weight="medium">
+                    用户名（默认超级管理员可留空或填 admin）
+                  </Text>
+                  <TextField.Root
+                    id="admin-username"
+                    size="3"
+                    value={username}
+                    placeholder="admin"
+                    autoComplete="username"
+                    onChange={(e) => {
+                      setUsername(e.target.value);
+                      if (error) setError("");
+                    }}
+                  >
+                    <TextField.Slot side="left">
+                      <User size={15} />
+                    </TextField.Slot>
+                  </TextField.Root>
+                </Flex>
+
+                <Flex direction="column" gap="1">
                   <Text as="label" htmlFor="admin-password" size="2" weight="medium">
-                    管理员密码
+                    登录密码
                   </Text>
                   <TextField.Root
                     id="admin-password"
                     type={showPassword ? "text" : "password"}
                     size="3"
                     value={password}
-                    placeholder="请输入管理员密码"
+                    placeholder="请输入登录密码"
                     autoComplete="current-password"
                     autoFocus
                     aria-invalid={error ? "true" : "false"}

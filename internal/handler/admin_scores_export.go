@@ -164,13 +164,9 @@ func (s *Server) handleDangerClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, err := s.store.GetSiteConfig(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "读取配置失败")
-		return
-	}
-	if !service.CheckPassword(cfg.AdminPasswordHash, req.Password) {
-		writeError(w, http.StatusForbidden, "管理员密码错误")
+	user, ok := authUserFromContext(r.Context())
+	if !ok || !service.CheckPassword(user.PasswordHash, req.Password) {
+		writeError(w, http.StatusForbidden, "当前密码错误")
 		return
 	}
 

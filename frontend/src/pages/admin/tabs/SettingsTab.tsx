@@ -524,10 +524,10 @@ export function SettingsTab({ onUnauthorized, onConfigChanged }: Props) {
         <Flex direction="column" gap="3">
           <Flex align="center" gap="2">
             <KeyRound size={18} />
-            <Heading size="4">修改管理员密码</Heading>
+            <Heading size="4">修改当前账号密码</Heading>
           </Flex>
           <Text size="1" color="gray">
-            修改密码后，其他已登录设备上的管理员会话将立即失效。
+            修改密码后，当前账号在其他已登录设备上的会话将立即失效。
           </Text>
 
           <Grid columns={{ initial: "1", sm: "3" }} gap="3">

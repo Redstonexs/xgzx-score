@@ -171,3 +171,30 @@ type ImportParticipantRow struct {
 	Unit         string `json:"unit"`
 	Description  string `json:"description"`
 }
+
+type UserRole string
+
+const (
+	UserRoleSuperAdmin UserRole = "super_admin"
+	UserRoleAdmin      UserRole = "admin"
+	UserRoleViewer     UserRole = "viewer"
+)
+
+func IsValidUserRole(r UserRole, allowSuperAdmin bool) bool {
+	if allowSuperAdmin && r == UserRoleSuperAdmin {
+		return true
+	}
+	return r == UserRoleAdmin || r == UserRoleViewer
+}
+
+type AdminUser struct {
+	ID              int64     `json:"id"`
+	Username        string    `json:"username"`
+	DisplayName     string    `json:"display_name"`
+	Role            UserRole  `json:"role"`
+	PasswordHash    string    `json:"-"`
+	PasswordVersion int       `json:"-"`
+	IsActive        bool      `json:"is_active"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}

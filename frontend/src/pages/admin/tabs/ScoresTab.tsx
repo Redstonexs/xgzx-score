@@ -35,6 +35,7 @@ import { DangerConfirmDialog } from "../../../components/DangerConfirmDialog";
 interface ScoresTabProps {
   onUnauthorized: () => void;
   onConfigChanged: () => void;
+  readOnly?: boolean;
 }
 
 type SSEStatus = "connecting" | "connected" | "disconnected";
@@ -45,7 +46,7 @@ interface SortState {
   dir: SortDirection;
 }
 
-export function ScoresTab({ onUnauthorized, onConfigChanged }: ScoresTabProps) {
+export function ScoresTab({ onUnauthorized, onConfigChanged, readOnly = false }: ScoresTabProps) {
   const { showToast } = useToast();
   const [snapshot, setSnapshot] = useState<ScoreboardSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -240,19 +241,29 @@ export function ScoresTab({ onUnauthorized, onConfigChanged }: ScoresTabProps) {
             </Button>
           )}
 
-          <Card size="1" variant="surface" style={{ padding: "4px 12px" }}>
-            <Flex align="center" gap="2">
-              <Text as="label" size="2" weight="medium">
-                允许评委提交
-              </Text>
-              <Switch
-                size="1"
-                checked={summary?.allow_scoring ?? true}
-                disabled={togglingScoring}
-                onCheckedChange={(c) => void handleToggleAllowScoring(c)}
-              />
-            </Flex>
-          </Card>
+          {!readOnly ? (
+            <Card size="1" variant="surface" style={{ padding: "4px 12px" }}>
+              <Flex align="center" gap="2">
+                <Text as="label" size="2" weight="medium">
+                  允许评委提交
+                </Text>
+                <Switch
+                  size="1"
+                  checked={summary?.allow_scoring ?? true}
+                  disabled={togglingScoring}
+                  onCheckedChange={(c) => void handleToggleAllowScoring(c)}
+                />
+              </Flex>
+            </Card>
+          ) : (
+            <Badge
+              color={summary?.allow_scoring ?? true ? "green" : "gray"}
+              variant="soft"
+              size="2"
+            >
+              {summary?.allow_scoring ?? true ? "评分通道开启中" : "评分通道已暂停"}
+            </Badge>
+          )}
         </Flex>
 
         <Flex align="center" gap="2" wrap="wrap">
@@ -340,7 +351,9 @@ export function ScoresTab({ onUnauthorized, onConfigChanged }: ScoresTabProps) {
               暂无比赛项目与成绩数据
             </Text>
             <Text size="2" color="gray">
-              请先前往「项目与选手」导入选手，并在「评委管理」创建评委。
+              {readOnly
+                ? "请联系管理员配置比赛项目和评委。"
+                : "请先前往「项目与选手」导入选手，并在「评委管理」创建评委。"}
             </Text>
           </Flex>
         </Card>
@@ -350,6 +363,7 @@ export function ScoresTab({ onUnauthorized, onConfigChanged }: ScoresTabProps) {
             key={cat.id}
             cat={cat}
             judges={snapshot.judges}
+            readOnly={readOnly}
             sortState={sortByCat[cat.id] ?? { key: "rank", dir: "asc" }}
             onSort={(k) => toggleSort(cat.id, k)}
             expandedParticipants={expandedParticipants}
@@ -366,19 +380,21 @@ export function ScoresTab({ onUnauthorized, onConfigChanged }: ScoresTabProps) {
         ))
       )}
 
-      <DangerConfirmDialog
-        open={Boolean(resetTarget)}
-        onOpenChange={(open) => !open && setResetTarget(null)}
-        title="退回评委提交？"
-        description={
-          resetTarget
-            ? `将清除「${resetTarget.judgeName}」在「${resetTarget.categoryName}」的已提交记录，评委刷新页面后可重新打分/投票。`
-            : ""
-        }
-        confirmLabel="确认退回"
-        loading={resetting}
-        onConfirm={() => void handleConfirmReset()}
-      />
+      {!readOnly && (
+        <DangerConfirmDialog
+          open={Boolean(resetTarget)}
+          onOpenChange={(open) => !open && setResetTarget(null)}
+          title="退回评委提交？"
+          description={
+            resetTarget
+              ? `将清除「${resetTarget.judgeName}」在「${resetTarget.categoryName}」的已提交记录，评委刷新页面后可重新打分/投票。`
+              : ""
+          }
+          confirmLabel="确认退回"
+          loading={resetting}
+          onConfirm={() => void handleConfirmReset()}
+        />
+      )}
     </Flex>
   );
 }
@@ -386,6 +402,7 @@ export function ScoresTab({ onUnauthorized, onConfigChanged }: ScoresTabProps) {
 function CategoryScoreCard({
   cat,
   judges,
+  readOnly,
   sortState,
   onSort,
   expandedParticipants,
@@ -394,6 +411,7 @@ function CategoryScoreCard({
 }: {
   cat: CategoryScoreboard;
   judges: ScoreboardSnapshot["judges"];
+  readOnly: boolean;
   sortState: SortState;
   onSort: (key: SortKey) => void;
   expandedParticipants: Record<string, boolean>;
@@ -454,7 +472,7 @@ function CategoryScoreCard({
                     <Table.ColumnHeaderCell>评委</Table.ColumnHeaderCell>
                     <Table.ColumnHeaderCell>状态</Table.ColumnHeaderCell>
                     <Table.ColumnHeaderCell width="220px">完成度</Table.ColumnHeaderCell>
-                    <Table.ColumnHeaderCell align="right">操作</Table.ColumnHeaderCell>
+                    {!readOnly && <Table.ColumnHeaderCell align="right">操作</Table.ColumnHeaderCell>}
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
@@ -504,21 +522,23 @@ function CategoryScoreCard({
                           </Text>
                         )}
                       </Table.Cell>
-                      <Table.Cell align="right">
-                        {(jp.submitted || jp.completed_count > 0 || jp.has_records) && (
-                          <Tooltip content="退回该评委在本项目的提交，允许其重新评分">
-                            <Button
-                              size="1"
-                              variant="ghost"
-                              color="red"
-                              onClick={() => onRequestReset(jp.judge_id, jp.judge_name)}
-                            >
-                              <RotateCcw size={12} />
-                              退回重评
-                            </Button>
-                          </Tooltip>
-                        )}
-                      </Table.Cell>
+                      {!readOnly && (
+                        <Table.Cell align="right">
+                          {(jp.submitted || jp.completed_count > 0 || jp.has_records) && (
+                            <Tooltip content="退回该评委在本项目的提交，允许其重新评分">
+                              <Button
+                                size="1"
+                                variant="ghost"
+                                color="red"
+                                onClick={() => onRequestReset(jp.judge_id, jp.judge_name)}
+                              >
+                                <RotateCcw size={12} />
+                                退回重评
+                              </Button>
+                            </Tooltip>
+                          )}
+                        </Table.Cell>
+                      )}
                     </Table.Row>
                   ))}
                 </Table.Body>

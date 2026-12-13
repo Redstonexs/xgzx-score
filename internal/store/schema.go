@@ -60,6 +60,25 @@ func (s *Store) hasColumn(ctx context.Context, table, column string) (bool, erro
 	return false, rows.Err()
 }
 
+func (s *Store) hasTable(ctx context.Context, table string) (bool, error) {
+	if s.driver == "mysql" {
+		var count int
+		err := s.db.QueryRowContext(ctx, `
+			SELECT COUNT(*)
+			FROM information_schema.TABLES
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
+		`, table).Scan(&count)
+		return count > 0, err
+	}
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM sqlite_master
+		WHERE type = 'table' AND name = ?
+	`, table).Scan(&count)
+	return count > 0, err
+}
+
 func (s *Store) hasMySQLIndex(ctx context.Context, table, indexName string) (bool, error) {
 	var count int
 	err := s.db.QueryRowContext(ctx, `
@@ -406,7 +425,8 @@ func (s *Store) migrateLegacyColumnsAndBackfill(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	// 5. Migrate legacy singleton site_config admin credentials into admin_users (super_admin).
+	return s.EnsureSuperAdminFromSiteConfig(ctx)
 }
 
 func sqliteSchemaStatements() []string {
@@ -513,6 +533,17 @@ func sqliteSchemaStatements() []string {
 			FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE CASCADE
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_votes_cat ON votes(category_id)`,
+		`CREATE TABLE IF NOT EXISTS admin_users (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			username TEXT NOT NULL UNIQUE,
+			display_name TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL,
+			password_hash TEXT NOT NULL,
+			password_version INTEGER NOT NULL DEFAULT 1,
+			is_active INTEGER NOT NULL DEFAULT 1,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
 	}
 }
 
@@ -620,6 +651,17 @@ func mysqlSchemaStatements() []string {
 			CONSTRAINT fk_votes_judge FOREIGN KEY (judge_id) REFERENCES judges(id) ON DELETE CASCADE,
 			CONSTRAINT fk_votes_category FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE,
 			CONSTRAINT fk_votes_participant FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE CASCADE
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS admin_users (
+			id BIGINT PRIMARY KEY AUTO_INCREMENT,
+			username VARCHAR(64) NOT NULL UNIQUE,
+			display_name VARCHAR(120) NOT NULL DEFAULT '',
+			role VARCHAR(24) NOT NULL,
+			password_hash VARCHAR(255) NOT NULL,
+			password_version INT NOT NULL DEFAULT 1,
+			is_active TINYINT(1) NOT NULL DEFAULT 1,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 	}
 }

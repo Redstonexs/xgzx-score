@@ -1,11 +1,13 @@
 import type {
   AdminSiteConfig,
+  AdminUser,
   Category,
   Judge,
   JudgeBootstrap,
   Participant,
   PublicSiteConfig,
   ScoreboardSnapshot,
+  UserRole,
 } from "./types";
 
 export class ApiError extends Error {
@@ -101,15 +103,48 @@ export const api = {
     ),
 
   // Admin auth
-  adminLogin: (password: string) =>
-    request<{ authenticated: boolean }>("/api/admin/login", jsonInit("POST", { password })),
+  adminLogin: (username: string, password: string) =>
+    request<{ authenticated: boolean; user?: AdminUser }>(
+      "/api/admin/login",
+      jsonInit("POST", { username, password }),
+    ),
   adminLogout: () => request<{ success: boolean }>("/api/admin/logout", { method: "POST" }),
-  adminMe: () => request<{ authenticated: boolean }>("/api/admin/me"),
+  adminMe: () => request<{ authenticated: boolean; user?: AdminUser }>("/api/admin/me"),
   changeAdminPassword: (currentPassword: string, newPassword: string) =>
     request<{ success: boolean; message: string }>(
       "/api/admin/password",
       jsonInit("POST", { current_password: currentPassword, new_password: newPassword }),
     ),
+
+  // Admin users
+  listAdminUsers: () => request<{ users: AdminUser[] }>("/api/admin/users"),
+  createAdminUser: (payload: {
+    username: string;
+    display_name: string;
+    role: Exclude<UserRole, "super_admin">;
+    password: string;
+  }) =>
+    request<{ success: boolean; message: string; user: AdminUser }>(
+      "/api/admin/users",
+      jsonInit("POST", payload),
+    ),
+  updateAdminUser: (
+    id: number,
+    payload: {
+      display_name?: string;
+      role?: Exclude<UserRole, "super_admin">;
+      is_active?: boolean;
+      password?: string;
+    },
+  ) =>
+    request<{ success: boolean; message: string; user: AdminUser }>(
+      `/api/admin/users/${id}`,
+      jsonInit("PUT", payload),
+    ),
+  deleteAdminUser: (id: number) =>
+    request<{ success: boolean; message: string }>(`/api/admin/users/${id}`, {
+      method: "DELETE",
+    }),
 
   // Admin config
   getAdminConfig: () => request<AdminSiteConfig>("/api/admin/config"),

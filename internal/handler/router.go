@@ -37,42 +37,52 @@ func (s *Server) Router(distFS fs.FS) http.Handler {
 		api.Get("/admin/me", s.handleAdminMe)
 
 		api.Route("/admin", func(adm chi.Router) {
-			adm.Use(s.requireAdmin)
+			adm.Use(s.requireAuth)
 
 			adm.Post("/password", s.handleChangeAdminPassword)
-			adm.Get("/config", s.handleGetAdminConfig)
-			adm.Put("/config", s.handleUpdateAdminConfig)
-			adm.Post("/config/logo", s.handleUploadLogo)
-			adm.Delete("/config/logo", s.handleDeleteLogo)
-			adm.Post("/config/sync-rules", s.handleSyncGlobalRules)
-
-			adm.Get("/categories", s.handleListCategories)
-			adm.Post("/categories", s.handleCreateCategory)
-			adm.Put("/categories/{id}", s.handleUpdateCategory)
-			adm.Delete("/categories/{id}", s.handleDeleteCategory)
-
-			adm.Get("/participants", s.handleListParticipants)
-			adm.Post("/participants", s.handleCreateParticipant)
-			adm.Put("/participants/{id}", s.handleUpdateParticipant)
-			adm.Delete("/participants/{id}", s.handleDeleteParticipant)
-			adm.Post("/participants/import", s.handleImportParticipants)
-			adm.Get("/participants/template", s.handleDownloadTemplate)
-			adm.Get("/participants/export", s.handleExportParticipants)
-
-			adm.Get("/judges", s.handleListJudges)
-			adm.Post("/judges", s.handleBatchCreateJudges)
-			adm.Put("/judges/{id}", s.handleUpdateJudge)
-			adm.Delete("/judges/{id}", s.handleDeleteJudge)
-			adm.Post("/judges/batch-permissions", s.handleBatchUpdateJudgePermissions)
-			adm.Post("/judges/batch-status", s.handleBatchUpdateJudgeStatus)
-			adm.Get("/judges/{id}/qrcode", s.handleJudgeQRCodePNG)
-			adm.Get("/judges/qrcodes.zip", s.handleExportJudgeQRCodesZip)
-
 			adm.Get("/scores", s.handleAdminScores)
 			adm.Get("/scores/stream", s.handleAdminScoresStream)
-			adm.Delete("/submissions", s.handleResetSubmission)
 			adm.Get("/export", s.handleExportScoreboard)
-			adm.Post("/clear", s.handleDangerClear)
+
+			adm.Group(func(mgr chi.Router) {
+				mgr.Use(s.requireManager)
+
+				mgr.Get("/config", s.handleGetAdminConfig)
+				mgr.Put("/config", s.handleUpdateAdminConfig)
+				mgr.Post("/config/logo", s.handleUploadLogo)
+				mgr.Delete("/config/logo", s.handleDeleteLogo)
+				mgr.Post("/config/sync-rules", s.handleSyncGlobalRules)
+
+				mgr.Get("/categories", s.handleListCategories)
+				mgr.Post("/categories", s.handleCreateCategory)
+				mgr.Put("/categories/{id}", s.handleUpdateCategory)
+				mgr.Delete("/categories/{id}", s.handleDeleteCategory)
+
+				mgr.Get("/participants", s.handleListParticipants)
+				mgr.Post("/participants", s.handleCreateParticipant)
+				mgr.Put("/participants/{id}", s.handleUpdateParticipant)
+				mgr.Delete("/participants/{id}", s.handleDeleteParticipant)
+				mgr.Post("/participants/import", s.handleImportParticipants)
+				mgr.Get("/participants/template", s.handleDownloadTemplate)
+				mgr.Get("/participants/export", s.handleExportParticipants)
+
+				mgr.Get("/judges", s.handleListJudges)
+				mgr.Post("/judges", s.handleBatchCreateJudges)
+				mgr.Put("/judges/{id}", s.handleUpdateJudge)
+				mgr.Delete("/judges/{id}", s.handleDeleteJudge)
+				mgr.Post("/judges/batch-permissions", s.handleBatchUpdateJudgePermissions)
+				mgr.Post("/judges/batch-status", s.handleBatchUpdateJudgeStatus)
+				mgr.Get("/judges/{id}/qrcode", s.handleJudgeQRCodePNG)
+				mgr.Get("/judges/qrcodes.zip", s.handleExportJudgeQRCodesZip)
+
+				mgr.Delete("/submissions", s.handleResetSubmission)
+				mgr.Post("/clear", s.handleDangerClear)
+
+				mgr.Get("/users", s.handleListAdminUsers)
+				mgr.Post("/users", s.handleCreateAdminUser)
+				mgr.Put("/users/{id}", s.handleUpdateAdminUser)
+				mgr.Delete("/users/{id}", s.handleDeleteAdminUser)
+			})
 		})
 
 		api.NotFound(func(w http.ResponseWriter, r *http.Request) {

@@ -973,3 +973,246 @@ func TestRound3HandlerScenarios(t *testing.T) {
 		}
 	})
 }
+
+func TestMultiUserRBACAndSSE(t *testing.T) {
+	ts, superClient, _ := setupTestServer(t)
+
+	newClient := func() *http.Client {
+		jar, _ := cookiejar.New(nil)
+		return &http.Client{Jar: jar, Timeout: 10 * time.Second}
+	}
+
+	// Default admin login with empty username returns super_admin.
+	resp, loginRes := doJSON(t, superClient, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"password": "admin123",
+	})
+	if resp.StatusCode != http.StatusOK || loginRes["authenticated"] != true {
+		t.Fatalf("super_admin login failed: %d %v", resp.StatusCode, loginRes)
+	}
+	userMap := loginRes["user"].(map[string]any)
+	if userMap["username"] != "admin" || userMap["role"] != "super_admin" {
+		t.Fatalf("unexpected super_admin user payload: %v", userMap)
+	}
+	superID := int64(userMap["id"].(float64))
+
+	// Creating another super_admin via API is forbidden/rejected.
+	resp, _ = doJSON(t, superClient, http.MethodPost, ts.URL+"/api/admin/users", map[string]any{
+		"username":     "another_super",
+		"display_name": "Bad",
+		"role":         "super_admin",
+		"password":     "pass1234",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 creating super_admin via API, got %d", resp.StatusCode)
+	}
+
+	// Create viewer (teach) and admin (co_admin).
+	resp, teachRes := doJSON(t, superClient, http.MethodPost, ts.URL+"/api/admin/users", map[string]any{
+		"username":     "teach",
+		"display_name": "教师查看",
+		"role":         "viewer",
+		"password":     "teach123",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create teach failed: %d %v", resp.StatusCode, teachRes)
+	}
+	teachID := int64(teachRes["user"].(map[string]any)["id"].(float64))
+
+	resp, coRes := doJSON(t, superClient, http.MethodPost, ts.URL+"/api/admin/users", map[string]any{
+		"username":     "co_admin",
+		"display_name": "协同管理员",
+		"role":         "admin",
+		"password":     "coadmin123",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create co_admin failed: %d %v", resp.StatusCode, coRes)
+	}
+
+	// Teach logs in.
+	teachClient := newClient()
+	resp, teachLogin := doJSON(t, teachClient, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "teach",
+		"password": "teach123",
+	})
+	if resp.StatusCode != http.StatusOK || teachLogin["user"].(map[string]any)["role"] != "viewer" {
+		t.Fatalf("teach login failed: %d %v", resp.StatusCode, teachLogin)
+	}
+
+	// Viewer CAN view scores, check /me, export Excel, and change own password.
+	resp, meRes := doJSON(t, teachClient, http.MethodGet, ts.URL+"/api/admin/me", nil)
+	if resp.StatusCode != http.StatusOK || meRes["user"].(map[string]any)["username"] != "teach" {
+		t.Fatalf("teach /me failed: %d %v", resp.StatusCode, meRes)
+	}
+	resp, _ = doJSON(t, teachClient, http.MethodGet, ts.URL+"/api/admin/scores", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("viewer /scores expected 200, got %d", resp.StatusCode)
+	}
+	exportResp, err := teachClient.Get(ts.URL + "/api/admin/export")
+	if err != nil {
+		t.Fatalf("viewer export error: %v", err)
+	}
+	_ = exportResp.Body.Close()
+	if exportResp.StatusCode != http.StatusOK {
+		t.Fatalf("viewer /export expected 200, got %d", exportResp.StatusCode)
+	}
+
+	// Viewer CANNOT access any management endpoints (403).
+	forbiddenCalls := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/admin/config", nil},
+		{http.MethodPut, "/api/admin/config", map[string]any{"allow_scoring": false}},
+		{http.MethodGet, "/api/admin/categories", nil},
+		{http.MethodPost, "/api/admin/categories", map[string]any{"name": "x"}},
+		{http.MethodGet, "/api/admin/participants", nil},
+		{http.MethodGet, "/api/admin/judges", nil},
+		{http.MethodPost, "/api/admin/judges", map[string]any{"count": 1}},
+		{http.MethodGet, "/api/admin/users", nil},
+		{http.MethodPost, "/api/admin/users", map[string]any{"username": "u2", "role": "viewer", "password": "pass123"}},
+		{http.MethodDelete, "/api/admin/submissions?judge_id=1&category_id=1", nil},
+		{http.MethodPost, "/api/admin/clear", map[string]any{"target": "submissions", "password": "teach123"}},
+	}
+	for _, tc := range forbiddenCalls {
+		resp, _ = doJSON(t, teachClient, tc.method, ts.URL+tc.path, tc.body)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("viewer %s %s expected 403, got %d", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+
+	// co_admin has full manager permissions EXCEPT deleting/modifying super_admin.
+	coClient := newClient()
+	resp, _ = doJSON(t, coClient, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "co_admin",
+		"password": "coadmin123",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("co_admin login failed: %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, coClient, http.MethodPost, ts.URL+"/api/admin/categories", map[string]any{
+		"name":         "副管新增组",
+		"scoring_mode": "score",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("co_admin create category expected 201, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, coClient, http.MethodDelete, fmt.Sprintf("%s/api/admin/users/%d", ts.URL, superID), nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("deleting super_admin must return 403, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, superClient, http.MethodDelete, fmt.Sprintf("%s/api/admin/users/%d", ts.URL, superID), nil)
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("super_admin self-delete must be rejected, got %d", resp.StatusCode)
+	}
+
+	// Teach connects to SSE stream; disabling teach pushes event: unauthorized.
+	sseClient := &http.Client{Jar: teachClient.Jar}
+	sseReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/admin/scores/stream", nil)
+	sseResp, err := sseClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("teach SSE connect failed: %v", err)
+	}
+	defer func() { _ = sseResp.Body.Close() }()
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("teach SSE status expected 200, got %d", sseResp.StatusCode)
+	}
+
+	eventCh := make(chan string, 10)
+	go func() {
+		sc := bufio.NewScanner(sseResp.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "event:") {
+				eventCh <- strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			}
+		}
+		close(eventCh)
+	}()
+
+	// Wait for initial init SSE event.
+	select {
+	case ev := <-eventCh:
+		if ev != "init" {
+			t.Fatalf("expected initial init event, got %q", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial SSE init event for viewer")
+	}
+
+	// Disable teach account -> SSE stream receives unauthorized and closes.
+	resp, _ = doJSON(t, superClient, http.MethodPut, fmt.Sprintf("%s/api/admin/users/%d", ts.URL, teachID), map[string]any{
+		"is_active": false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("disable teach failed: %d", resp.StatusCode)
+	}
+
+	gotUnauth := false
+	deadline := time.After(3 * time.Second)
+	for !gotUnauth {
+		select {
+		case ev, ok := <-eventCh:
+			if !ok {
+				t.Fatal("SSE closed without emitting unauthorized")
+			}
+			if ev == "unauthorized" {
+				gotUnauth = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for SSE unauthorized after disabling user")
+		}
+	}
+
+	// Disabled teach gets 401 on subsequent /scores and cannot log in.
+	resp, _ = doJSON(t, teachClient, http.MethodGet, ts.URL+"/api/admin/scores", nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("disabled viewer /scores expected 401, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, newClient(), http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "teach",
+		"password": "teach123",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("disabled user login expected 403, got %d", resp.StatusCode)
+	}
+
+	// Re-enable teach, teach changes own password, old session invalid, new password works.
+	resp, _ = doJSON(t, superClient, http.MethodPut, fmt.Sprintf("%s/api/admin/users/%d", ts.URL, teachID), map[string]any{
+		"is_active": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-enable teach failed: %d", resp.StatusCode)
+	}
+	teachOldClient := newClient()
+	resp, _ = doJSON(t, teachOldClient, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "teach",
+		"password": "teach123",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("teach re-login failed: %d", resp.StatusCode)
+	}
+	teachChanger := newClient()
+	_, _ = doJSON(t, teachChanger, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "teach",
+		"password": "teach123",
+	})
+	resp, _ = doJSON(t, teachChanger, http.MethodPost, ts.URL+"/api/admin/password", map[string]string{
+		"current_password": "teach123",
+		"new_password":     "teach456",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("teach own password change failed: %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, teachOldClient, http.MethodGet, ts.URL+"/api/admin/scores", nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected teach old session invalidated (401), got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, newClient(), http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "teach",
+		"password": "teach456",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("teach login with new password failed: %d", resp.StatusCode)
+	}
+}

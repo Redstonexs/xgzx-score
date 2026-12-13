@@ -81,6 +81,7 @@ func resetMySQLSchema(t *testing.T, st *Store) {
 		"judges",
 		"participants",
 		"categories",
+		"admin_users",
 		"site_config",
 	}
 	for _, tbl := range tables {

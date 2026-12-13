@@ -30,8 +30,9 @@ func CheckPassword(hash, plain string) bool {
 }
 
 type sessionPayload struct {
-	Ver int   `json:"ver"`
-	Exp int64 `json:"exp"`
+	UserID int64 `json:"uid,omitempty"`
+	Ver    int   `json:"ver"`
+	Exp    int64 `json:"exp"`
 }
 
 type SessionManager struct {
@@ -54,9 +55,14 @@ func (m *SessionManager) TTL() time.Duration {
 }
 
 func (m *SessionManager) Issue(passwordVersion int) (string, error) {
+	return m.IssueUser(0, passwordVersion)
+}
+
+func (m *SessionManager) IssueUser(userID int64, passwordVersion int) (string, error) {
 	payload := sessionPayload{
-		Ver: passwordVersion,
-		Exp: time.Now().Add(m.ttl).Unix(),
+		UserID: userID,
+		Ver:    passwordVersion,
+		Exp:    time.Now().Add(m.ttl).Unix(),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -67,33 +73,41 @@ func (m *SessionManager) Issue(passwordVersion int) (string, error) {
 	return encoded + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
-func (m *SessionManager) Verify(token string, expectedVersion int) error {
+func (m *SessionManager) ParseAndVerify(token string) (int64, int, error) {
 	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) != 2 {
-		return ErrInvalidSession
+		return 0, 0, ErrInvalidSession
 	}
 	encoded, sigStr := parts[0], parts[1]
 	gotSig, err := base64.RawURLEncoding.DecodeString(sigStr)
 	if err != nil {
-		return ErrInvalidSession
+		return 0, 0, ErrInvalidSession
 	}
 	expectedSig := m.sign(encoded)
 	if !hmac.Equal(gotSig, expectedSig) {
-		return ErrInvalidSession
+		return 0, 0, ErrInvalidSession
 	}
 
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
-		return ErrInvalidSession
+		return 0, 0, ErrInvalidSession
 	}
 	var payload sessionPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return ErrInvalidSession
-	}
-	if payload.Ver != expectedVersion {
-		return ErrInvalidSession
+		return 0, 0, ErrInvalidSession
 	}
 	if time.Now().Unix() > payload.Exp {
+		return 0, 0, ErrInvalidSession
+	}
+	return payload.UserID, payload.Ver, nil
+}
+
+func (m *SessionManager) Verify(token string, expectedVersion int) error {
+	_, ver, err := m.ParseAndVerify(token)
+	if err != nil {
+		return err
+	}
+	if ver != expectedVersion {
 		return ErrInvalidSession
 	}
 	return nil

@@ -30,6 +30,9 @@ func (s *Store) EnsureDefaultSiteConfig(ctx context.Context, initialAdminPasswor
 		return "", err
 	}
 	if count > 0 {
+		if err := s.EnsureSuperAdminFromSiteConfig(ctx); err != nil {
+			return "", err
+		}
 		return "", nil
 	}
 
@@ -57,7 +60,13 @@ func (s *Store) EnsureDefaultSiteConfig(ctx context.Context, initialAdminPasswor
 			vote_select_count, admin_password_hash, password_version, updated_at
 		) VALUES (1, '评分系统', '公平 · 公正 · 公开', 'indigo', '', '', 1, 'score', 100, 10000, 'integer', 1, 0, 1, 1, 3, ?, 1, ?)
 	`, string(hash), time.Now().UTC())
-	return generatedPassword, err
+	if err != nil {
+		return "", err
+	}
+	if err := s.EnsureSuperAdminFromSiteConfig(ctx); err != nil {
+		return "", err
+	}
+	return generatedPassword, nil
 }
 
 func (s *Store) getSiteConfigQ(ctx context.Context, q queryer) (domain.SiteConfig, error) {
@@ -339,14 +348,28 @@ func (s *Store) UpdateLogoPath(ctx context.Context, logoPath string) error {
 func (s *Store) UpdateAdminPassword(ctx context.Context, newHash string) (int, error) {
 	var newVersion int
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockSiteConfigUpdateTx(ctx, tx); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE site_config
 			SET admin_password_hash = ?, password_version = password_version + 1, updated_at = ?
 			WHERE id = 1
-		`, newHash, time.Now().UTC()); err != nil {
+		`, newHash, now); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, `SELECT password_version FROM site_config WHERE id = 1`).Scan(&newVersion)
+		if err := tx.QueryRowContext(ctx, `SELECT password_version FROM site_config WHERE id = 1`).Scan(&newVersion); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE admin_users
+			SET password_hash = ?, password_version = ?, updated_at = ?
+			WHERE role = 'super_admin'
+		`, newHash, newVersion, now); err != nil {
+			return err
+		}
+		return nil
 	})
 	return newVersion, err
 }
