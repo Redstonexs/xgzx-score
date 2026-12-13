@@ -1,0 +1,190 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (Typecheck & Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install, typecheck, and build
+        working-directory: frontend
+        env:
+          PNPM_CONFIG_STRICT_DEP_BUILDS: "false"
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm build
+
+      - name: Upload built frontend assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  backend:
+    name: Backend (Vet, Test & Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit and integration tests
+        run: |
+          go test -v -race -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+
+      - name: Verify static binary build
+        run: CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/server
+
+  e2e-smoke:
+    name: Single-Binary E2E Smoke Test
+    needs: [frontend, backend]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Download built frontend assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build single binary
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags="-s -w -X github.com/Redstonexs/xgzx-score/internal/config.Version=ci-smoke" \
+            -o ./bin/xgzx-score ./cmd/server
+          VERSION_OUT="$(./bin/xgzx-score -version)"
+          echo "Binary version: $VERSION_OUT"
+          test "$VERSION_OUT" = "ci-smoke"
+
+      - name: Run live HTTP & SSE smoke checks
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          COOKIE_JAR="$TMP_DIR/cookies.txt"
+
+          LISTEN_ADDR=":18080" \
+          DB_DRIVER="sqlite" \
+          DB_DSN="$TMP_DIR/score.db" \
+          UPLOAD_DIR="$TMP_DIR/uploads" \
+          ADMIN_PASSWORD="ci-smoke-password" \
+          ./bin/xgzx-score -seed >"$TMP_DIR/server.log" 2>&1 &
+          PID=$!
+
+          cleanup() {
+            kill "$PID" 2>/dev/null || true
+            wait "$PID" 2>/dev/null || true
+            rm -rf "$TMP_DIR"
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          HEALTH_JSON="$(curl -fsS http://127.0.0.1:18080/api/health)"
+          echo "Health: $HEALTH_JSON"
+          echo "$HEALTH_JSON" | grep -q '"status":"ok"'
+          echo "$HEALTH_JSON" | grep -q '"version":"ci-smoke"'
+
+          CONFIG_JSON="$(curl -fsS http://127.0.0.1:18080/api/config)"
+          echo "Config: $CONFIG_JSON"
+          echo "$CONFIG_JSON" | grep -q '"site_name"'
+
+          curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="root">'
+          curl -fsS http://127.0.0.1:18080/manage/dashboard | grep -q '<div id="root">'
+
+          curl -fsS -c "$COOKIE_JAR" \
+            -H "Content-Type: application/json" \
+            -d '{"password":"ci-smoke-password"}' \
+            http://127.0.0.1:18080/api/admin/login | grep -q '"authenticated":true'
+
+          curl -fsS -b "$COOKIE_JAR" http://127.0.0.1:18080/api/admin/me | grep -q '"authenticated":true'
+
+          curl -fsS -b "$COOKIE_JAR" -o "$TMP_DIR/report.xlsx" "http://127.0.0.1:18080/api/admin/export?scope=all"
+          test -s "$TMP_DIR/report.xlsx"
+
+          curl -fsS -b "$COOKIE_JAR" -o "$TMP_DIR/qrcodes.zip" "http://127.0.0.1:18080/api/admin/judges/qrcodes.zip"
+          test -s "$TMP_DIR/qrcodes.zip"
+
+          SSE_OUT="$(timeout 3 curl -sN -b "$COOKIE_JAR" http://127.0.0.1:18080/api/admin/scores/stream || true)"
+          echo "$SSE_OUT" | grep -q 'event: init'
+
+          echo "Server logs:"
+          cat "$TMP_DIR/server.log"
+
+  docker-build:
+    name: Docker Build Check
+    needs: [frontend, backend]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (dry run)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: false
+          build-args: |
+            VERSION=ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

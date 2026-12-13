@@ -1,0 +1,271 @@
+name: Release
+
+# Release flow:
+#   1. Tag push: git tag v1.0.0 && git push origin v1.0.0
+#   2. Manual dispatch: Actions -> Release -> Run workflow (optional tag, or leave blank to auto-increment patch)
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0). Leave empty to auto-increment patch from latest v*.*.* tag."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tags
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build Binaries & GitHub Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      is_latest: ${{ steps.meta.outputs.is_latest }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG="$REF_NAME"
+          elif [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="$INPUT_TAG"
+            [[ "$TAG" == v* ]] || TAG="v${TAG}"
+          else
+            LATEST_TAG="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+            if [[ -n "$LATEST_TAG" ]]; then
+              VER="${LATEST_TAG#v}"
+              IFS='.' read -r major minor patch <<< "$VER"
+              patch=$((patch + 1))
+              TAG="v${major}.${minor}.${patch}"
+            else
+              TAG="v1.0.0"
+            fi
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Unsupported release tag: $TAG (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          IS_PRERELEASE="false"
+          IS_LATEST="false"
+
+          if [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            HIGHEST="$({ git tag -l 'v*'; printf '%s\n' "$TAG"; } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+            if [[ "$HIGHEST" == "$TAG" ]]; then
+              IS_LATEST="true"
+            fi
+          fi
+
+          echo "Resolved release tag=$TAG version=$VERSION prerelease=$IS_PRERELEASE is_latest=$IS_LATEST"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Verify and build frontend
+        working-directory: frontend
+        env:
+          PNPM_CONFIG_STRICT_DEP_BUILDS: "false"
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify backend
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Cross-compile and package release archives
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          rm -rf dist
+          mkdir -p dist
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            BIN="xgzx-score"
+            [[ "$GOOS" == "windows" ]] && BIN="xgzx-score.exe"
+
+            ARCHIVE_NAME="xgzx-score-${TAG}-${GOOS}-${GOARCH}"
+            STAGE="${TMP_DIR}/${ARCHIVE_NAME}"
+            mkdir -p "$STAGE"
+
+            echo "Building ${GOOS}/${GOARCH}..."
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath \
+              -ldflags="-s -w -X github.com/Redstonexs/xgzx-score/internal/config.Version=${VERSION}" \
+              -o "${STAGE}/${BIN}" ./cmd/server
+
+            for f in README.md LICENSE .env.example docker-compose.yml; do
+              [[ -f "$f" ]] && cp "$f" "$STAGE/"
+            done
+
+            if [[ "$GOOS" == "windows" ]]; then
+              (cd "$TMP_DIR" && zip -qr "${GITHUB_WORKSPACE}/dist/${ARCHIVE_NAME}.zip" "$ARCHIVE_NAME")
+            else
+              tar -czf "dist/${ARCHIVE_NAME}.tar.gz" -C "$TMP_DIR" "$ARCHIVE_NAME"
+            fi
+          done
+
+          (cd dist && sha256sum -- *.tar.gz *.zip > checksums.txt)
+          ls -lh dist
+          cat dist/checksums.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          IS_LATEST: ${{ steps.meta.outputs.is_latest }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            FLAGS=(--title "$TAG" --generate-notes --target "${{ github.sha }}")
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              FLAGS+=(--prerelease --latest=false)
+            elif [[ "$IS_LATEST" == "true" ]]; then
+              FLAGS+=(--latest=true)
+            else
+              FLAGS+=(--latest=false)
+            fi
+            gh release create "$TAG" dist/* "${FLAGS[@]}"
+          fi
+
+  docker:
+    name: Multi-Arch Docker Image
+    needs: [release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Resolve target container images
+        id: targets
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER="$(echo "$REPO" | tr '[:upper:]' '[:lower:]')"
+          IMAGES="ghcr.io/${REPO_LOWER}"
+          HAS_DOCKERHUB="false"
+
+          if [[ -n "${DOCKERHUB_USERNAME:-}" ]] && [[ -n "${DOCKERHUB_TOKEN:-}" ]]; then
+            HUB_IMAGE="${DOCKERHUB_IMAGE:-${DOCKERHUB_USERNAME}/xgzx-score}"
+            IMAGES="${IMAGES}"$'\n'"docker.io/${HUB_IMAGE}"
+            HAS_DOCKERHUB="true"
+          fi
+
+          {
+            echo "images<<EOF"
+            echo "$IMAGES"
+            echo "EOF"
+            echo "has_dockerhub=$HAS_DOCKERHUB"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.targets.outputs.has_dockerhub == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Generate Docker metadata
+        id: docker_meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.targets.outputs.images }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=${{ needs.release.outputs.version }}
+            type=raw,value=${{ needs.release.outputs.tag }}
+            type=raw,value=latest,enable=${{ needs.release.outputs.is_latest == 'true' }}
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.docker_meta.outputs.tags }}
+          labels: ${{ steps.docker_meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.release.outputs.version }}
+          cache-from: type=gha,scope=docker-release
+          cache-to: type=gha,mode=max,scope=docker-release
