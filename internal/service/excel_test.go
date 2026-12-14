@@ -234,3 +234,86 @@ func TestExportExcelUnicodeCaseFoldingAndTruncatedTrailingQuotes(t *testing.T) {
 		}
 	}
 }
+
+func TestRemarkExcelTemplateImportAndScoreboardExport(t *testing.T) {
+	tpl, err := GenerateImportTemplate()
+	if err != nil {
+		t.Fatalf("GenerateImportTemplate failed: %v", err)
+	}
+	rows, err := ParseImportExcel(bytes.NewReader(tpl))
+	if err != nil {
+		t.Fatalf("ParseImportExcel(template) failed: %v", err)
+	}
+	if len(rows) != 3 || rows[0].Description != "独唱" || rows[0].Remark != "实名备注示例" || rows[1].Remark != "实名备注示例2" || rows[2].Remark != "" {
+		t.Fatalf("expected template round-trip of description & remark, got %+v", rows)
+	}
+
+	st := openServiceTestStore(t)
+	ctx := context.Background()
+	catScore, _ := st.CreateCategory(ctx, domain.Category{Name: "评分备注组", SortOrder: 1, ScoringMode: domain.ScoringModeScore})
+	ps, _ := st.CreateParticipant(ctx, domain.Participant{
+		CategoryID:  catScore.ID,
+		Name:        "评分1号选手",
+		SortOrder:   1,
+		Unit:        "商学院",
+		Description: "公开简介",
+		Remark:      "保密实名甲",
+	})
+	catVote, _ := st.CreateCategory(ctx, domain.Category{Name: "投票备注组", SortOrder: 2, ScoringMode: domain.ScoringModeVote, VoteSelectCount: ptrInt(1)})
+	pv, _ := st.CreateParticipant(ctx, domain.Participant{
+		CategoryID:  catVote.ID,
+		Name:        "投票1号选手",
+		SortOrder:   1,
+		Unit:        "文学院",
+		Description: "演讲简介",
+		Remark:      "保密实名乙",
+	})
+
+	judges, _ := st.BatchCreateJudges(ctx, []string{"评委一"}, 0, "")
+	j := judges[0]
+	_ = st.SaveJudgeScores(ctx, j.ID, catScore.ID, []domain.Score{{JudgeID: j.ID, ParticipantID: ps.ID, Score: 9500}})
+	_ = st.SaveJudgeVotes(ctx, j.ID, catVote.ID, []int64{pv.ID})
+
+	exportedParticipants, err := ExportParticipantsExcel([]domain.Participant{ps, pv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pRows, err := ParseImportExcel(bytes.NewReader(exportedParticipants))
+	if err != nil || len(pRows) != 2 || pRows[0].Remark != "保密实名甲" || pRows[1].Remark != "保密实名乙" {
+		t.Fatalf("ExportParticipantsExcel -> ParseImportExcel failed: err=%v rows=%+v", err, pRows)
+	}
+
+	snap, err := BuildScoreboardSnapshot(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xlsxBytes, err := ExportScoreboardExcel(snap, "备注导出测试", "all", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, err := excelize.OpenReader(bytes.NewReader(xlsxBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wb.Close()
+
+	// Check Score Rankings, Score Details, Vote Rankings, Vote Details all include remarks.
+	for _, sheet := range wb.GetSheetList()[1:] {
+		sRows, err := wb.GetRows(sheet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sb strings.Builder
+		for _, r := range sRows {
+			sb.WriteString(strings.Join(r, ","))
+			sb.WriteByte('\n')
+		}
+		content := sb.String()
+		if strings.HasPrefix(sheet, "评分备注组") && !strings.Contains(content, "保密实名甲") {
+			t.Fatalf("expected sheet %q to contain 保密实名甲, got:\n%s", sheet, content)
+		}
+		if strings.HasPrefix(sheet, "投票备注组") && !strings.Contains(content, "保密实名乙") {
+			t.Fatalf("expected sheet %q to contain 保密实名乙, got:\n%s", sheet, content)
+		}
+	}
+}

@@ -800,3 +800,88 @@ func TestAdminUsersAndSuperAdminProtection(t *testing.T) {
 		t.Fatalf("expected deleting teach to succeed, got name=%q err=%v", deletedName, err)
 	}
 }
+
+func TestParticipantRemarkCRUDImportAndLegacyMigration(t *testing.T) {
+	t.Run("CRUD and BatchImport preserve remark", func(t *testing.T) {
+		st := openTestStore(t)
+		ctx := context.Background()
+
+		cat, err := st.CreateCategory(ctx, domain.Category{Name: "备注测试组", SortOrder: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := st.CreateParticipantChecked(ctx, domain.Participant{
+			CategoryID:  cat.ID,
+			Name:        "1号选手",
+			SortOrder:   1,
+			Unit:        "信息学院",
+			Description: "科研展示",
+			Remark:      "张三",
+		}, "")
+		if err != nil {
+			t.Fatalf("CreateParticipantChecked failed: %v", err)
+		}
+		if p.Remark != "张三" || p.Description != "科研展示" {
+			t.Fatalf("unexpected created participant: %+v", p)
+		}
+
+		updated, err := st.UpdateParticipantChecked(ctx, domain.Participant{
+			ID:          p.ID,
+			CategoryID:  cat.ID,
+			Name:        p.Name,
+			SortOrder:   p.SortOrder,
+			Unit:        p.Unit,
+			Description: p.Description,
+			Remark:      "李四",
+		})
+		if err != nil || updated.Remark != "李四" {
+			t.Fatalf("UpdateParticipantChecked remark failed: err=%v p=%+v", err, updated)
+		}
+
+		sum, err := st.BatchImportParticipants(ctx, []domain.ImportParticipantRow{
+			{CategoryName: "备注测试组", Name: "1号选手", SortOrder: 1, Remark: "王五"},
+			{CategoryName: "备注测试组", Name: "2号选手", SortOrder: 2, Unit: "文学院", Description: "演讲", Remark: "赵六"},
+		})
+		if err != nil {
+			t.Fatalf("BatchImportParticipants failed: %v", err)
+		}
+		if sum.CreatedParticipants != 1 || sum.UpdatedParticipants != 1 {
+			t.Fatalf("unexpected import summary: %+v", sum)
+		}
+
+		list, err := st.ListParticipants(ctx, &cat.ID)
+		if err != nil || len(list) != 2 {
+			t.Fatalf("ListParticipants failed: err=%v len=%d", err, len(list))
+		}
+		if list[0].Remark != "王五" || list[1].Remark != "赵六" || list[1].Description != "演讲" {
+			t.Fatalf("unexpected imported remarks: %+v", list)
+		}
+	})
+
+	t.Run("Legacy participants table without remark column migrates cleanly", func(t *testing.T) {
+		st, err := Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		ctx := context.Background()
+
+		legacyDDL := []string{
+			`CREATE TABLE site_config (id INTEGER PRIMARY KEY CHECK (id = 1), site_name TEXT NOT NULL DEFAULT '评分', site_subtitle TEXT NOT NULL DEFAULT '', accent_color TEXT NOT NULL DEFAULT 'indigo', logo_path TEXT NOT NULL DEFAULT '', base_url TEXT NOT NULL DEFAULT '', allow_scoring INTEGER NOT NULL DEFAULT 1, scoring_mode TEXT NOT NULL DEFAULT 'score', score_min INTEGER NOT NULL DEFAULT 0, score_max INTEGER NOT NULL DEFAULT 10000, score_value_type TEXT NOT NULL DEFAULT 'integer', allow_duplicate_scores INTEGER NOT NULL DEFAULT 1, exclude_extreme_scores INTEGER NOT NULL DEFAULT 0, exclude_lowest_count INTEGER NOT NULL DEFAULT 1, exclude_highest_count INTEGER NOT NULL DEFAULT 1, vote_select_count INTEGER NOT NULL DEFAULT 3, admin_password_hash TEXT NOT NULL DEFAULT 'h', password_version INTEGER NOT NULL DEFAULT 1, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+			`CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, sort_order INTEGER NOT NULL DEFAULT 0, description TEXT NOT NULL DEFAULT '', scoring_mode TEXT NOT NULL DEFAULT 'default', score_min INTEGER NULL, score_max INTEGER NULL, score_value_type TEXT NULL, allow_duplicate_scores INTEGER NULL, exclude_extreme_scores INTEGER NULL, exclude_lowest_count INTEGER NULL, exclude_highest_count INTEGER NULL, vote_select_count INTEGER NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+			`CREATE TABLE participants (id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER NOT NULL, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, unit TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+		}
+		for _, stmt := range legacyDDL {
+			if _, err := st.db.ExecContext(ctx, stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.Migrate(ctx); err != nil {
+			t.Fatalf("Migrate failed on legacy DB without remark: %v", err)
+		}
+		hasCol, err := st.hasColumn(ctx, "participants", "remark")
+		if err != nil || !hasCol {
+			t.Fatalf("expected participants.remark after Migrate, hasCol=%v err=%v", hasCol, err)
+		}
+	})
+}

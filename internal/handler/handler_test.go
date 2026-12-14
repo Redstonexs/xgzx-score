@@ -1216,3 +1216,84 @@ func TestMultiUserRBACAndSSE(t *testing.T) {
 		t.Fatalf("teach login with new password failed: %d", resp.StatusCode)
 	}
 }
+
+func TestParticipantRemarkAdminOnlyAndJudgeIsolation(t *testing.T) {
+	ts, adminClient, _ := setupTestServer(t)
+	anonClient := &http.Client{Timeout: 5 * time.Second}
+
+	// Admin logs in and creates category + participant with a secret remark + viewer user.
+	resp, _ := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{"password": "admin123"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin login failed: %d", resp.StatusCode)
+	}
+	_, catRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/categories", map[string]any{
+		"name":         "求真之星",
+		"scoring_mode": "score",
+	})
+	catID := int64(catRes["category"].(map[string]any)["id"].(float64))
+
+	const secretRemark = "机密实名_闫子烨"
+	resp, pRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/participants", map[string]any{
+		"category_id": catID,
+		"name":        "求真1号选手",
+		"order":       1,
+		"unit":        "物理学院",
+		"description": "学术答辩",
+		"remark":      secretRemark,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create participant failed: %d %v", resp.StatusCode, pRes)
+	}
+	pMap := pRes["participant"].(map[string]any)
+	if pMap["remark"] != secretRemark {
+		t.Fatalf("expected created participant remark %q, got %v", secretRemark, pMap["remark"])
+	}
+	pID := int64(pMap["id"].(float64))
+
+	// Update remark and verify admin list + scores return it.
+	const updatedRemark = "机密实名_闫子烨_更新"
+	resp, upRes := doJSON(t, adminClient, http.MethodPut, fmt.Sprintf("%s/api/admin/participants/%d", ts.URL, pID), map[string]any{
+		"category_id": catID,
+		"name":        "求真1号选手",
+		"order":       1,
+		"unit":        "物理学院",
+		"description": "学术答辩",
+		"remark":      updatedRemark,
+	})
+	if resp.StatusCode != http.StatusOK || upRes["participant"].(map[string]any)["remark"] != updatedRemark {
+		t.Fatalf("update participant remark failed: status=%d body=%v", resp.StatusCode, upRes)
+	}
+
+	resp, listRes := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/admin/participants", nil)
+	if resp.StatusCode != http.StatusOK || listRes["participants"].([]any)[0].(map[string]any)["remark"] != updatedRemark {
+		t.Fatalf("admin participant list missing updated remark: %v", listRes)
+	}
+	resp, scoresRes := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/admin/scores", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin scores failed: %d", resp.StatusCode)
+	}
+	catSnap := scoresRes["categories"].([]any)[0].(map[string]any)
+	if catSnap["participants"].([]any)[0].(map[string]any)["remark"] != updatedRemark {
+		t.Fatalf("admin scoreboard category participant missing updated remark: %v", catSnap)
+	}
+
+	// Create judge and check raw JSON response of GET /api/judge/{token}: MUST contain neither "remark" nor updatedRemark.
+	_, jRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/judges", map[string]any{
+		"names": []string{"评委1"},
+	})
+	tok := jRes["judges"].([]any)[0].(map[string]any)["token"].(string)
+
+	jResp, err := anonClient.Get(fmt.Sprintf("%s/api/judge/%s", ts.URL, tok))
+	if err != nil {
+		t.Fatalf("judge bootstrap request failed: %v", err)
+	}
+	rawBodyBytes, _ := io.ReadAll(jResp.Body)
+	_ = jResp.Body.Close()
+	if jResp.StatusCode != http.StatusOK {
+		t.Fatalf("judge bootstrap status=%d", jResp.StatusCode)
+	}
+	rawBody := string(rawBodyBytes)
+	if strings.Contains(rawBody, `"remark"`) || strings.Contains(rawBody, updatedRemark) {
+		t.Fatalf("judge bootstrap leaked admin-only remark in response body: %s", rawBody)
+	}
+}

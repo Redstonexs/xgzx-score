@@ -591,6 +591,7 @@ function CategoryScoreCard({
                     onSort={() => onSort("order")}
                   />
                   <Table.ColumnHeaderCell>选手</Table.ColumnHeaderCell>
+                  <Table.ColumnHeaderCell>后台备注</Table.ColumnHeaderCell>
                   <Table.ColumnHeaderCell>单位/学院</Table.ColumnHeaderCell>
                   <SortableColumnHeader
                     label="票数"
@@ -612,6 +613,15 @@ function CategoryScoreCard({
                     <Table.Cell className="tabular-nums">{row.participant_order}</Table.Cell>
                     <Table.Cell>
                       <Text weight="bold">{row.participant_name}</Text>
+                    </Table.Cell>
+                    <Table.Cell>
+                      {row.remark ? (
+                        <Badge color="indigo" variant="soft">
+                          {row.remark}
+                        </Badge>
+                      ) : (
+                        "-"
+                      )}
                     </Table.Cell>
                     <Table.Cell>{row.unit || "-"}</Table.Cell>
                     <Table.Cell align="right" className="tabular-nums">
@@ -643,9 +653,48 @@ function CategoryScoreCard({
             </Table.Root>
           </div>
         ) : sortedScoreRows.length === 0 ? (
-          <Callout.Root size="1" color="gray">
-            <Callout.Text>尚无评委提交分数，实时排名将在首份评分提交后显示。</Callout.Text>
-          </Callout.Root>
+          <Flex direction="column" gap="3">
+            <Callout.Root size="1" color="gray">
+              <Callout.Text>尚无评委提交分数，实时排名将在首份评分提交后显示。</Callout.Text>
+            </Callout.Root>
+            <div
+              className="table-scroll-region"
+              role="region"
+              tabIndex={0}
+              aria-label={`${cat.name} 选手名单`}
+            >
+              <Table.Root size="1" variant="surface">
+                <Table.Header>
+                  <Table.Row>
+                    <Table.ColumnHeaderCell width="72px">序号</Table.ColumnHeaderCell>
+                    <Table.ColumnHeaderCell>选手</Table.ColumnHeaderCell>
+                    <Table.ColumnHeaderCell>后台备注</Table.ColumnHeaderCell>
+                    <Table.ColumnHeaderCell>单位/学院</Table.ColumnHeaderCell>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
+                  {cat.participants.map((p) => (
+                    <Table.Row key={p.id}>
+                      <Table.RowHeaderCell className="tabular-nums">{p.order}</Table.RowHeaderCell>
+                      <Table.Cell>
+                        <Text weight="medium">{p.name}</Text>
+                      </Table.Cell>
+                      <Table.Cell>
+                        {p.remark ? (
+                          <Badge color="indigo" variant="soft">
+                            {p.remark}
+                          </Badge>
+                        ) : (
+                          "-"
+                        )}
+                      </Table.Cell>
+                      <Table.Cell>{p.unit || "-"}</Table.Cell>
+                    </Table.Row>
+                  ))}
+                </Table.Body>
+              </Table.Root>
+            </div>
+          </Flex>
         ) : (
           <div
             className="table-scroll-region"
@@ -670,6 +719,7 @@ function CategoryScoreCard({
                     onSort={() => onSort("order")}
                   />
                   <Table.ColumnHeaderCell>选手</Table.ColumnHeaderCell>
+                  <Table.ColumnHeaderCell>后台备注</Table.ColumnHeaderCell>
                   <Table.ColumnHeaderCell>单位/学院</Table.ColumnHeaderCell>
                   <SortableColumnHeader
                     label="统计总分"
@@ -710,6 +760,15 @@ function CategoryScoreCard({
                         <Table.Cell>
                           <Text weight="bold">{row.participant_name}</Text>
                         </Table.Cell>
+                        <Table.Cell>
+                          {row.remark ? (
+                            <Badge color="indigo" variant="soft">
+                              {row.remark}
+                            </Badge>
+                          ) : (
+                            "-"
+                          )}
+                        </Table.Cell>
                         <Table.Cell>{row.unit || "-"}</Table.Cell>
                         <Table.Cell align="right" className="tabular-nums">
                           <Text weight="bold" color="indigo">
@@ -734,7 +793,7 @@ function CategoryScoreCard({
                       </Table.Row>
                       {isExpanded && (
                         <Table.Row>
-                          <Table.Cell colSpan={11} style={{ background: "var(--gray-a2)" }}>
+                          <Table.Cell colSpan={12} style={{ background: "var(--gray-a2)" }}>
                             <Flex gap="2" wrap="wrap" align="center" py="1">
                               <Text size="1" color="gray" weight="medium">
                                 各评委打分明细：

@@ -80,6 +80,7 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
   const [partOrder, setPartOrder] = useState("1");
   const [partUnit, setPartUnit] = useState("");
   const [partDesc, setPartDesc] = useState("");
+  const [partRemark, setPartRemark] = useState("");
   const [savingPart, setSavingPart] = useState(false);
 
   // Import modal
@@ -263,6 +264,7 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
     setPartOrder(String(nextOrder));
     setPartUnit("");
     setPartDesc("");
+    setPartRemark("");
     setPartDialogOpen(true);
   }
 
@@ -273,6 +275,7 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
     setPartOrder(String(p.order));
     setPartUnit(p.unit);
     setPartDesc(p.description);
+    setPartRemark(p.remark ?? "");
     setPartDialogOpen(true);
   }
 
@@ -293,6 +296,7 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
       order: parseInt(partOrder, 10) || 1,
       unit: partUnit.trim(),
       description: partDesc.trim(),
+      remark: partRemark.trim(),
     };
 
     setSavingPart(true);
@@ -388,6 +392,7 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
           order?: number;
           unit?: string;
           description?: string;
+          remark?: string;
         }> = [];
         for (let i = 0; i < lines.length; i++) {
           const delim = lines[i].includes("\t") ? "\t" : ",";
@@ -402,6 +407,7 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
             order: parts[2] ? parseInt(parts[2], 10) || undefined : undefined,
             unit: parts[3] || undefined,
             description: parts[4] || undefined,
+            remark: parts[5] || undefined,
           });
         }
         const res = await api.importParticipantsJSON(parsed);
@@ -432,7 +438,8 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
         p.name.toLowerCase().includes(q) ||
         p.unit.toLowerCase().includes(q) ||
         p.category_name.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q)
+        p.description.toLowerCase().includes(q) ||
+        (p.remark ?? "").toLowerCase().includes(q)
       );
     });
     return [...list].sort((a, b) => {
@@ -587,7 +594,7 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
           </Flex>
 
           <TextField.Root
-            placeholder="搜索选手姓名、单位/学院、备注..."
+            placeholder="搜索选手姓名、后台备注、单位/学院、简介..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           >
@@ -618,8 +625,9 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
                     />
                     <Table.ColumnHeaderCell>姓名</Table.ColumnHeaderCell>
                     <Table.ColumnHeaderCell>所属类别</Table.ColumnHeaderCell>
+                    <Table.ColumnHeaderCell>后台备注（仅后台可见）</Table.ColumnHeaderCell>
                     <Table.ColumnHeaderCell>单位/学院</Table.ColumnHeaderCell>
-                    <Table.ColumnHeaderCell>备注</Table.ColumnHeaderCell>
+                    <Table.ColumnHeaderCell>简介</Table.ColumnHeaderCell>
                     <Table.ColumnHeaderCell align="right">操作</Table.ColumnHeaderCell>
                   </Table.Row>
                 </Table.Header>
@@ -636,6 +644,15 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
                       </Table.Cell>
                       <Table.Cell>
                         <Badge variant="surface">{p.category_name}</Badge>
+                      </Table.Cell>
+                      <Table.Cell>
+                        {p.remark ? (
+                          <Badge color="indigo" variant="soft">
+                            {p.remark}
+                          </Badge>
+                        ) : (
+                          "-"
+                        )}
                       </Table.Cell>
                       <Table.Cell>{p.unit || "-"}</Table.Cell>
                       <Table.Cell>{p.description || "-"}</Table.Cell>
@@ -862,7 +879,18 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
 
             <Flex direction="column" gap="1">
               <Text as="label" size="2" weight="medium">
-                备注（可选）
+                后台备注（仅后台可见，可选）
+              </Text>
+              <TextField.Root
+                value={partRemark}
+                placeholder="例如：真实姓名或内部编号，评委端不可见"
+                onChange={(e) => setPartRemark(e.target.value)}
+              />
+            </Flex>
+
+            <Flex direction="column" gap="1">
+              <Text as="label" size="2" weight="medium">
+                选手简介（评委可见，可选）
               </Text>
               <TextField.Root
                 value={partDesc}
@@ -890,7 +918,7 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
         <Dialog.Content maxWidth="540px">
           <Dialog.Title>批量导入选手</Dialog.Title>
           <Dialog.Description size="2" color="gray">
-            支持自动识别常见中英文列名（类别/组别、选手/姓名、序号、单位/学院、备注），不存在的类别会自动创建。
+            支持自动识别常见中英文列名（类别/组别、选手/姓名、序号、单位/学院、简介、后台备注），不存在的类别会自动创建。
           </Dialog.Description>
 
           <Tabs.Root
@@ -940,12 +968,12 @@ export function CategoriesParticipantsTab({ onUnauthorized }: Props) {
               <Tabs.Content value="text">
                 <Flex direction="column" gap="2">
                   <Text size="2" color="gray">
-                    每行一位选手，支持逗号或 Tab 分隔：<code>类别,选手姓名,序号,单位/学院,备注</code>
+                    每行一位选手，支持逗号或 Tab 分隔：<code>类别,选手姓名,序号,单位/学院,简介,后台备注</code>
                   </Text>
                   <TextArea
                     rows={8}
                     value={importText}
-                    placeholder={"才艺组,张三,1,音乐学院,独唱\n才艺组,李四,2,舞蹈学院,民族舞"}
+                    placeholder={"才艺组,1号选手,1,音乐学院,独唱,张三\n才艺组,2号选手,2,舞蹈学院,民族舞,李四"}
                     onChange={(e) => setImportText(e.target.value)}
                   />
                 </Flex>

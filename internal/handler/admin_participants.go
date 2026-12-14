@@ -42,6 +42,7 @@ func (s *Server) handleCreateParticipant(w http.ResponseWriter, r *http.Request)
 		Order        int    `json:"order"`
 		Unit         string `json:"unit"`
 		Description  string `json:"description"`
+		Remark       string `json:"remark"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的请求格式")
@@ -64,6 +65,7 @@ func (s *Server) handleCreateParticipant(w http.ResponseWriter, r *http.Request)
 		SortOrder:   req.Order,
 		Unit:        strings.TrimSpace(req.Unit),
 		Description: strings.TrimSpace(req.Description),
+		Remark:      strings.TrimSpace(req.Remark),
 	}, req.CategoryName)
 	if err != nil {
 		writeStoreError(w, err, "创建选手失败")
@@ -91,6 +93,7 @@ func (s *Server) handleUpdateParticipant(w http.ResponseWriter, r *http.Request)
 		Order       int    `json:"order"`
 		Unit        string `json:"unit"`
 		Description string `json:"description"`
+		Remark      string `json:"remark"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的请求格式")
@@ -110,6 +113,7 @@ func (s *Server) handleUpdateParticipant(w http.ResponseWriter, r *http.Request)
 		SortOrder:   req.Order,
 		Unit:        strings.TrimSpace(req.Unit),
 		Description: strings.TrimSpace(req.Description),
+		Remark:      strings.TrimSpace(req.Remark),
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

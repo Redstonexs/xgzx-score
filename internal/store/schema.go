@@ -426,7 +426,25 @@ func (s *Store) migrateLegacyColumnsAndBackfill(ctx context.Context) error {
 	}
 
 	// 5. Migrate legacy singleton site_config admin credentials into admin_users (super_admin).
-	return s.EnsureSuperAdminFromSiteConfig(ctx)
+	if err := s.EnsureSuperAdminFromSiteConfig(ctx); err != nil {
+		return err
+	}
+
+	// 6. Ensure participants.remark exists on upgraded databases.
+	hasRemark, err := s.hasColumn(ctx, "participants", "remark")
+	if err != nil {
+		return err
+	}
+	if !hasRemark {
+		ddl := `ALTER TABLE participants ADD COLUMN remark TEXT NOT NULL DEFAULT ''`
+		if s.driver == "mysql" {
+			ddl = `ALTER TABLE participants ADD COLUMN remark VARCHAR(500) NOT NULL DEFAULT ''`
+		}
+		if _, err := s.db.ExecContext(ctx, ddl); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sqliteSchemaStatements() []string {
@@ -475,6 +493,7 @@ func sqliteSchemaStatements() []string {
 			sort_order INTEGER NOT NULL DEFAULT 0,
 			unit TEXT NOT NULL DEFAULT '',
 			description TEXT NOT NULL DEFAULT '',
+			remark TEXT NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
 		)`,
@@ -593,6 +612,7 @@ func mysqlSchemaStatements() []string {
 			sort_order INT NOT NULL DEFAULT 0,
 			unit VARCHAR(200) NOT NULL DEFAULT '',
 			description TEXT NOT NULL,
+			remark VARCHAR(500) NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			INDEX idx_participants_cat_order (category_id, sort_order, id),
 			CONSTRAINT fk_participants_category FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE

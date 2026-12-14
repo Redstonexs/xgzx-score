@@ -43,6 +43,7 @@ type ParticipantScoreStat struct {
 	ParticipantOrder int                         `json:"participant_order"`
 	ParticipantName  string                      `json:"participant_name"`
 	Unit             string                      `json:"unit"`
+	Remark           string                      `json:"remark"`
 	Rank             int                         `json:"rank"`
 	RawScores        []domain.CentiScore         `json:"raw_scores"`
 	JudgeScores      map[int64]domain.CentiScore `json:"judge_scores"`
@@ -62,6 +63,7 @@ type ParticipantVoteStat struct {
 	ParticipantOrder int     `json:"participant_order"`
 	ParticipantName  string  `json:"participant_name"`
 	Unit             string  `json:"unit"`
+	Remark           string  `json:"remark"`
 	Rank             int     `json:"rank"`
 	VoteCount        int     `json:"vote_count"`
 	VoteRate         string  `json:"vote_rate"`
@@ -194,6 +196,7 @@ func CalculateParticipantStat(p domain.Participant, rawScores []domain.CentiScor
 		ParticipantOrder: p.SortOrder,
 		ParticipantName:  p.Name,
 		Unit:             p.Unit,
+		Remark:           p.Remark,
 		RawScores:        slices.Clone(rawScores),
 		JudgeScores:      js,
 		Total:            total,
@@ -426,6 +429,7 @@ func BuildScoreboardSnapshot(ctx context.Context, st *store.Store) (*ScoreboardS
 					ParticipantOrder: p.SortOrder,
 					ParticipantName:  p.Name,
 					Unit:             p.Unit,
+					Remark:           p.Remark,
 					VoteCount:        vc,
 					VoteRate:         fmt.Sprintf("%.2f%%", rate),
 					VoteRateNum:      rate,

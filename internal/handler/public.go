@@ -37,16 +37,43 @@ func (s *Server) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// judgeParticipantView exposes only judge-facing participant fields and omits admin-only remarks.
+type judgeParticipantView struct {
+	ID           int64  `json:"id"`
+	CategoryID   int64  `json:"category_id"`
+	CategoryName string `json:"category_name"`
+	Name         string `json:"name"`
+	SortOrder    int    `json:"order"`
+	Unit         string `json:"unit"`
+	Description  string `json:"description"`
+}
+
+func toJudgeParticipantViews(ps []domain.Participant) []judgeParticipantView {
+	out := make([]judgeParticipantView, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, judgeParticipantView{
+			ID:           p.ID,
+			CategoryID:   p.CategoryID,
+			CategoryName: p.CategoryName,
+			Name:         p.Name,
+			SortOrder:    p.SortOrder,
+			Unit:         p.Unit,
+			Description:  p.Description,
+		})
+	}
+	return out
+}
+
 type judgeCategoryView struct {
-	ID               int64                `json:"id"`
-	Name             string               `json:"name"`
-	Order            int                  `json:"order"`
-	Description      string               `json:"description"`
-	ParticipantCount int                  `json:"participant_count"`
-	EffectiveRule    domain.EffectiveRule `json:"effective_rule"`
-	RuleText         string               `json:"rule_text"`
-	Version          string               `json:"version"`
-	Participants     []domain.Participant `json:"participants"`
+	ID               int64                  `json:"id"`
+	Name             string                 `json:"name"`
+	Order            int                    `json:"order"`
+	Description      string                 `json:"description"`
+	ParticipantCount int                    `json:"participant_count"`
+	EffectiveRule    domain.EffectiveRule   `json:"effective_rule"`
+	RuleText         string                 `json:"rule_text"`
+	Version          string                 `json:"version"`
+	Participants     []judgeParticipantView `json:"participants"`
 }
 
 func (s *Server) handleJudgeBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +137,7 @@ func (s *Server) handleJudgeBootstrap(w http.ResponseWriter, r *http.Request) {
 			EffectiveRule:    rule,
 			RuleText:         service.FormatRuleText(rule, len(ps)),
 			Version:          domain.CategoryVersion(rule, ps),
-			Participants:     ps,
+			Participants:     toJudgeParticipantViews(ps),
 		})
 	}
 

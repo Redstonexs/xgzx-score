@@ -12,7 +12,7 @@ import (
 
 func (s *Store) listParticipantsQ(ctx context.Context, q queryer, categoryID *int64) ([]domain.Participant, error) {
 	query := `
-		SELECT p.id, p.category_id, c.name, p.name, p.sort_order, p.unit, p.description
+		SELECT p.id, p.category_id, c.name, p.name, p.sort_order, p.unit, p.description, p.remark
 		FROM participants p
 		JOIN categories c ON c.id = p.category_id
 	`
@@ -32,7 +32,7 @@ func (s *Store) listParticipantsQ(ctx context.Context, q queryer, categoryID *in
 	var result []domain.Participant
 	for rows.Next() {
 		var p domain.Participant
-		if err := rows.Scan(&p.ID, &p.CategoryID, &p.CategoryName, &p.Name, &p.SortOrder, &p.Unit, &p.Description); err != nil {
+		if err := rows.Scan(&p.ID, &p.CategoryID, &p.CategoryName, &p.Name, &p.SortOrder, &p.Unit, &p.Description, &p.Remark); err != nil {
 			return nil, err
 		}
 		result = append(result, p)
@@ -47,11 +47,11 @@ func (s *Store) ListParticipants(ctx context.Context, categoryID *int64) ([]doma
 func (s *Store) getParticipantQ(ctx context.Context, q queryer, id int64) (domain.Participant, error) {
 	var p domain.Participant
 	err := q.QueryRowContext(ctx, `
-		SELECT p.id, p.category_id, c.name, p.name, p.sort_order, p.unit, p.description
+		SELECT p.id, p.category_id, c.name, p.name, p.sort_order, p.unit, p.description, p.remark
 		FROM participants p
 		JOIN categories c ON c.id = p.category_id
 		WHERE p.id = ?
-	`, id).Scan(&p.ID, &p.CategoryID, &p.CategoryName, &p.Name, &p.SortOrder, &p.Unit, &p.Description)
+	`, id).Scan(&p.ID, &p.CategoryID, &p.CategoryName, &p.Name, &p.SortOrder, &p.Unit, &p.Description, &p.Remark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -76,9 +76,9 @@ func (s *Store) insertParticipantQ(ctx context.Context, q queryer, p domain.Part
 	}
 
 	res, err := q.ExecContext(ctx, `
-		INSERT INTO participants (category_id, name, sort_order, unit, description)
-		VALUES (?, ?, ?, ?, ?)
-	`, p.CategoryID, p.Name, p.SortOrder, p.Unit, p.Description)
+		INSERT INTO participants (category_id, name, sort_order, unit, description, remark)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, p.CategoryID, p.Name, p.SortOrder, p.Unit, p.Description, p.Remark)
 	if err != nil {
 		return p, err
 	}
@@ -171,9 +171,10 @@ func (s *Store) UpdateParticipant(ctx context.Context, p domain.Participant) (do
 			name = ?,
 			sort_order = ?,
 			unit = ?,
-			description = ?
+			description = ?,
+			remark = ?
 		WHERE id = ?
-	`, p.CategoryID, p.Name, p.SortOrder, p.Unit, p.Description, p.ID)
+	`, p.CategoryID, p.Name, p.SortOrder, p.Unit, p.Description, p.Remark, p.ID)
 	if err != nil {
 		return p, err
 	}
@@ -263,9 +264,10 @@ func (s *Store) UpdateParticipantChecked(ctx context.Context, p domain.Participa
 					name = ?,
 					sort_order = ?,
 					unit = ?,
-					description = ?
+					description = ?,
+					remark = ?
 				WHERE id = ?
-			`, targetCatID, p.Name, sortOrder, p.Unit, p.Description, p.ID); err != nil {
+			`, targetCatID, p.Name, sortOrder, p.Unit, p.Description, p.Remark, p.ID); err != nil {
 				return err
 			}
 			updated, err = s.getParticipantQ(ctx, tx, p.ID)
@@ -506,6 +508,7 @@ func (s *Store) BatchImportParticipants(ctx context.Context, rows []domain.Impor
 
 			unit := strings.TrimSpace(r.Unit)
 			desc := strings.TrimSpace(r.Description)
+			remark := strings.TrimSpace(r.Remark)
 
 			var existingID int64
 			err := tx.QueryRowContext(ctx, `
@@ -514,13 +517,14 @@ func (s *Store) BatchImportParticipants(ctx context.Context, rows []domain.Impor
 				LIMIT 1
 			`, catID, pName, sortOrder).Scan(&existingID)
 			if err == nil {
-				if unit != "" || desc != "" {
+				if unit != "" || desc != "" || remark != "" {
 					if _, err := tx.ExecContext(ctx, `
 						UPDATE participants
 						SET unit = CASE WHEN ? <> '' THEN ? ELSE unit END,
-						    description = CASE WHEN ? <> '' THEN ? ELSE description END
+						    description = CASE WHEN ? <> '' THEN ? ELSE description END,
+						    remark = CASE WHEN ? <> '' THEN ? ELSE remark END
 						WHERE id = ?
-					`, unit, unit, desc, desc, existingID); err != nil {
+					`, unit, unit, desc, desc, remark, remark, existingID); err != nil {
 						return err
 					}
 					summary.UpdatedParticipants++
@@ -536,9 +540,9 @@ func (s *Store) BatchImportParticipants(ctx context.Context, rows []domain.Impor
 			}
 
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO participants (category_id, name, sort_order, unit, description)
-				VALUES (?, ?, ?, ?, ?)
-			`, catID, pName, sortOrder, unit, desc); err != nil {
+				INSERT INTO participants (category_id, name, sort_order, unit, description, remark)
+				VALUES (?, ?, ?, ?, ?, ?)
+			`, catID, pName, sortOrder, unit, desc, remark); err != nil {
 				return err
 			}
 			summary.CreatedParticipants++

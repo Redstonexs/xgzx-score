@@ -94,10 +94,10 @@ func GenerateImportTemplate() ([]byte, error) {
 	}
 
 	rows := [][]any{
-		{"类别", "选手", "序号", "单位/学院", "备注"},
-		{"才艺组", "张三", 1, "音乐学院", "独唱"},
-		{"才艺组", "李四", 2, "舞蹈学院", "民族舞"},
-		{"演讲组", "王五", 1, "文学院", ""},
+		{"类别", "选手", "序号", "单位/学院", "简介", "后台备注"},
+		{"才艺组", "张三", 1, "音乐学院", "独唱", "实名备注示例"},
+		{"才艺组", "李四", 2, "舞蹈学院", "民族舞", "实名备注示例2"},
+		{"演讲组", "王五", 1, "文学院", "", ""},
 	}
 	for i, row := range rows {
 		cell, err := excelize.CoordinatesToCellName(1, i+1)
@@ -108,7 +108,7 @@ func GenerateImportTemplate() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if err := f.SetColWidth(sheet, "A", "E", 16); err != nil {
+	if err := f.SetColWidth(sheet, "A", "F", 16); err != nil {
 		return nil, err
 	}
 
@@ -129,13 +129,13 @@ func ExportParticipantsExcel(participants []domain.Participant) ([]byte, error) 
 		return nil, err
 	}
 
-	headers := []any{"类别", "选手", "序号", "单位/学院", "备注"}
+	headers := []any{"类别", "选手", "序号", "单位/学院", "简介", "后台备注"}
 	if err := f.SetSheetRow(sheet, "A1", &headers); err != nil {
 		return nil, err
 	}
 
 	for i, p := range participants {
-		row := []any{p.CategoryName, p.Name, p.SortOrder, p.Unit, p.Description}
+		row := []any{p.CategoryName, p.Name, p.SortOrder, p.Unit, p.Description, p.Remark}
 		cell, err := excelize.CoordinatesToCellName(1, i+2)
 		if err != nil {
 			return nil, err
@@ -144,7 +144,7 @@ func ExportParticipantsExcel(participants []domain.Participant) ([]byte, error) 
 			return nil, err
 		}
 	}
-	if err := f.SetColWidth(sheet, "A", "E", 16); err != nil {
+	if err := f.SetColWidth(sheet, "A", "F", 16); err != nil {
 		return nil, err
 	}
 
@@ -207,7 +207,8 @@ func ParseImportExcel(r io.Reader) ([]domain.ImportParticipantRow, error) {
 	nameIdx := matchHeaderCol(headers, []string{"选手", "姓名", "选手姓名", "名称", "参赛者", "name", "participant"})
 	orderIdx := matchHeaderCol(headers, []string{"序号", "编号", "排序", "出场顺序", "order", "no", "index"})
 	unitIdx := matchHeaderCol(headers, []string{"单位/学院", "学院", "单位", "班级", "院系", "部门", "学校", "college", "unit", "department"})
-	descIdx := matchHeaderCol(headers, []string{"备注", "描述", "简介", "说明", "description", "note", "remark"})
+	descIdx := matchHeaderCol(headers, []string{"简介", "选手简介", "描述", "说明", "作品", "节目", "description"})
+	remarkIdx := matchHeaderCol(headers, []string{"后台备注", "内部备注", "备注", "remark", "note", "admin_remark"})
 
 	if catIdx < 0 || nameIdx < 0 {
 		return nil, errors.New("Excel 缺少必要列：请确保包含「类别」和「选手」列")
@@ -241,6 +242,7 @@ func ParseImportExcel(r io.Reader) ([]domain.ImportParticipantRow, error) {
 			SortOrder:    order,
 			Unit:         cellVal(row, unitIdx),
 			Description:  cellVal(row, descIdx),
+			Remark:       cellVal(row, remarkIdx),
 		})
 	}
 	return out, nil
@@ -346,11 +348,11 @@ func ExportScoreboardExcel(snapshot *ScoreboardSnapshot, siteName, scope string,
 			}
 
 			if cat.Mode == domain.ScoringModeVote {
-				if err := f.SetSheetRow(ws, "A4", &[]any{"排名", "选手序号", "选手", "单位/学院", "票数", "得票率"}); err != nil {
+				if err := f.SetSheetRow(ws, "A4", &[]any{"排名", "选手序号", "选手", "后台备注", "单位/学院", "票数", "得票率"}); err != nil {
 					return nil, err
 				}
 				for i, st := range cat.VoteRankings {
-					row := []any{st.Rank, st.ParticipantOrder, st.ParticipantName, st.Unit, st.VoteCount, st.VoteRate}
+					row := []any{st.Rank, st.ParticipantOrder, st.ParticipantName, st.Remark, st.Unit, st.VoteCount, st.VoteRate}
 					cell, err := excelize.CoordinatesToCellName(1, i+5)
 					if err != nil {
 						return nil, err
@@ -359,12 +361,12 @@ func ExportScoreboardExcel(snapshot *ScoreboardSnapshot, siteName, scope string,
 						return nil, err
 					}
 				}
-				if err := f.SetColWidth(ws, "A", "F", 15); err != nil {
+				if err := f.SetColWidth(ws, "A", "G", 15); err != nil {
 					return nil, err
 				}
 			} else {
 				if err := f.SetSheetRow(ws, "A4", &[]any{
-					"排名", "选手序号", "选手", "单位/学院",
+					"排名", "选手序号", "选手", "后台备注", "单位/学院",
 					"统计总分", "统计平均分", "原始总分", "原始平均分",
 					"评委数", "统计计分数", "去掉最低分", "去掉最高分", "是否去掉极值",
 				}); err != nil {
@@ -379,6 +381,7 @@ func ExportScoreboardExcel(snapshot *ScoreboardSnapshot, siteName, scope string,
 						st.Rank,
 						st.ParticipantOrder,
 						st.ParticipantName,
+						st.Remark,
 						st.Unit,
 						st.Total.Float64(),
 						st.Average.Float64(),
@@ -398,7 +401,7 @@ func ExportScoreboardExcel(snapshot *ScoreboardSnapshot, siteName, scope string,
 						return nil, err
 					}
 				}
-				if err := f.SetColWidth(ws, "A", "M", 14); err != nil {
+				if err := f.SetColWidth(ws, "A", "N", 14); err != nil {
 					return nil, err
 				}
 			}
@@ -449,7 +452,11 @@ func ExportScoreboardExcel(snapshot *ScoreboardSnapshot, siteName, scope string,
 
 				nameByPID := make(map[int64]string, len(cat.Participants))
 				for _, p := range cat.Participants {
-					nameByPID[p.ID] = p.Name
+					if p.Remark != "" {
+						nameByPID[p.ID] = fmt.Sprintf("%s（%s）", p.Name, p.Remark)
+					} else {
+						nameByPID[p.ID] = p.Name
+					}
 				}
 
 				for jIdx, j := range includedJudges {
@@ -478,7 +485,7 @@ func ExportScoreboardExcel(snapshot *ScoreboardSnapshot, siteName, scope string,
 					return nil, err
 				}
 			} else {
-				headers := []any{"选手序号", "选手", "单位/学院"}
+				headers := []any{"选手序号", "选手", "后台备注", "单位/学院"}
 				for jIdx, j := range includedJudges {
 					headers = append(headers, judgeLabel(j, cat.ID, jIdx))
 				}
@@ -487,7 +494,7 @@ func ExportScoreboardExcel(snapshot *ScoreboardSnapshot, siteName, scope string,
 				}
 
 				for pIdx, p := range cat.Participants {
-					row := []any{p.SortOrder, p.Name, p.Unit}
+					row := []any{p.SortOrder, p.Name, p.Remark, p.Unit}
 					for _, j := range includedJudges {
 						if jScores, ok := cat.ScoresByJudge[j.ID]; ok {
 							if val, ok2 := jScores[p.ID]; ok2 {
@@ -505,7 +512,7 @@ func ExportScoreboardExcel(snapshot *ScoreboardSnapshot, siteName, scope string,
 						return nil, err
 					}
 				}
-				lastCol, err := excelize.ColumnNumberToName(max(3, 3+len(includedJudges)))
+				lastCol, err := excelize.ColumnNumberToName(max(4, 4+len(includedJudges)))
 				if err != nil {
 					return nil, err
 				}

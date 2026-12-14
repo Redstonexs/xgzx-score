@@ -93,7 +93,10 @@ export interface Participant {
   order: number;
   unit: string;
   description: string;
+  remark: string;
 }
+
+export type JudgeParticipant = Omit<Participant, "remark">;
 
 export interface Judge {
   id: number;
@@ -118,7 +121,7 @@ export interface JudgeCategoryView {
   effective_rule: EffectiveRule;
   rule_text: string;
   version: string;
-  participants: Participant[];
+  participants: JudgeParticipant[];
 }
 
 export interface JudgeBootstrap {
@@ -154,6 +157,7 @@ export interface ParticipantScoreStat {
   participant_order: number;
   participant_name: string;
   unit: string;
+  remark: string;
   rank: number;
   raw_scores: number[];
   judge_scores: Record<string, number>;
@@ -173,6 +177,7 @@ export interface ParticipantVoteStat {
   participant_order: number;
   participant_name: string;
   unit: string;
+  remark: string;
   rank: number;
   vote_count: number;
   vote_rate: string;

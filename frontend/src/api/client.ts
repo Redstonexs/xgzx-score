@@ -218,7 +218,14 @@ export const api = {
     });
   },
   importParticipantsJSON: (
-    participants: Array<{ category: string; name: string; order?: number; unit?: string; description?: string }>,
+    participants: Array<{
+      category: string;
+      name: string;
+      order?: number;
+      unit?: string;
+      description?: string;
+      remark?: string;
+    }>,
   ) =>
     request<{ success: boolean; message: string }>(
       "/api/admin/participants/import",

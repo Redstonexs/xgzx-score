@@ -115,6 +115,7 @@ type Participant struct {
 	SortOrder    int    `json:"order"`
 	Unit         string `json:"unit"`
 	Description  string `json:"description"`
+	Remark       string `json:"remark"`
 }
 
 type Judge struct {
@@ -170,6 +171,7 @@ type ImportParticipantRow struct {
 	SortOrder    int    `json:"order"`
 	Unit         string `json:"unit"`
 	Description  string `json:"description"`
+	Remark       string `json:"remark"`
 }
 
 type UserRole string
