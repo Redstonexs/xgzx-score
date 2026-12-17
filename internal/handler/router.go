@@ -17,7 +17,9 @@ func (s *Server) Router(distFS fs.FS) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	if s.cfg.TrustProxy {
+		r.Use(middleware.RealIP)
+	}
 	r.Use(middleware.Recoverer)
 	r.Use(s.securityHeaders)
 	if len(s.cfg.CORSAllowedOrigins) > 0 {

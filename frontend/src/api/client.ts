@@ -64,7 +64,7 @@ export const api = {
     token: string,
     categoryId: number,
     scores: Array<{ participant_id: number; score: number }>,
-    expectedVersion?: string,
+    expectedVersion: string,
   ) =>
     request<{
       success: boolean;
@@ -77,7 +77,7 @@ export const api = {
       jsonInit("POST", {
         category_id: categoryId,
         scores,
-        ...(expectedVersion ? { expected_version: expectedVersion } : {}),
+        expected_version: expectedVersion,
       }),
     ),
 
@@ -85,7 +85,7 @@ export const api = {
     token: string,
     categoryId: number,
     participantIds: number[],
-    expectedVersion?: string,
+    expectedVersion: string,
   ) =>
     request<{
       success: boolean;
@@ -98,7 +98,7 @@ export const api = {
       jsonInit("POST", {
         category_id: categoryId,
         participant_ids: participantIds,
-        ...(expectedVersion ? { expected_version: expectedVersion } : {}),
+        expected_version: expectedVersion,
       }),
     ),
 
@@ -135,6 +135,7 @@ export const api = {
       role?: Exclude<UserRole, "super_admin">;
       is_active?: boolean;
       password?: string;
+      expected_version?: string;
     },
   ) =>
     request<{ success: boolean; message: string; user: AdminUser }>(

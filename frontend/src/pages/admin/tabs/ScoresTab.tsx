@@ -66,10 +66,18 @@ export function ScoresTab({ onUnauthorized, onConfigChanged, readOnly = false }:
   } | null>(null);
   const [resetting, setResetting] = useState(false);
 
+  const applySnapshot = useCallback((next: ScoreboardSnapshot) => {
+    setSnapshot((prev) => {
+      if (!prev || next.epoch > prev.epoch) return next;
+      if (next.epoch === prev.epoch && next.version > prev.version) return next;
+      return prev;
+    });
+  }, []);
+
   const fetchSnapshot = useCallback(async () => {
     try {
       const data = await api.getScores();
-      setSnapshot(data);
+      applySnapshot(data);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
@@ -79,7 +87,7 @@ export function ScoresTab({ onUnauthorized, onConfigChanged, readOnly = false }:
     } finally {
       setLoading(false);
     }
-  }, [onUnauthorized, showToast]);
+  }, [applySnapshot, onUnauthorized, showToast]);
 
   useEffect(() => {
     void fetchSnapshot();
@@ -103,7 +111,7 @@ export function ScoresTab({ onUnauthorized, onConfigChanged, readOnly = false }:
     es.addEventListener("init", (ev) => {
       if (closed) return;
       try {
-        setSnapshot(JSON.parse((ev as MessageEvent).data) as ScoreboardSnapshot);
+        applySnapshot(JSON.parse((ev as MessageEvent).data) as ScoreboardSnapshot);
         setSSEStatus("connected");
         setLoading(false);
       } catch {
@@ -114,7 +122,7 @@ export function ScoresTab({ onUnauthorized, onConfigChanged, readOnly = false }:
     es.addEventListener("update", (ev) => {
       if (closed) return;
       try {
-        setSnapshot(JSON.parse((ev as MessageEvent).data) as ScoreboardSnapshot);
+        applySnapshot(JSON.parse((ev as MessageEvent).data) as ScoreboardSnapshot);
       } catch {
         // ignore
       }
@@ -142,7 +150,7 @@ export function ScoresTab({ onUnauthorized, onConfigChanged, readOnly = false }:
       closed = true;
       es.close();
     };
-  }, [reconnectToken, onUnauthorized]);
+  }, [reconnectToken, onUnauthorized, applySnapshot]);
 
   async function handleToggleAllowScoring(checked: boolean) {
     setTogglingScoring(true);

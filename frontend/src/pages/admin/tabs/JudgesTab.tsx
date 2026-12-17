@@ -192,15 +192,21 @@ export function JudgesTab({ onUnauthorized }: Props) {
 
   async function executeUpdateActive(judge: Judge, isActive: boolean) {
     try {
-      await api.updateJudge(judge.id, { is_active: isActive });
+      const res = await api.updateJudge(judge.id, {
+        is_active: isActive,
+        expected_version: judge.version,
+      });
       setJudges((prev) =>
-        prev.map((j) => (j.id === judge.id ? { ...j, is_active: isActive } : j)),
+        prev.map((j) => (j.id === judge.id ? res.judge : j)),
       );
       showToast(`${judge.name} 已${isActive ? "启用" : "禁用"}`, "success");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
         return;
+      }
+      if (err instanceof ApiError && err.status === 409) {
+        void loadAll();
       }
       showToast(err instanceof ApiError ? err.message : "切换状态失败", "error");
     }
@@ -239,18 +245,36 @@ export function JudgesTab({ onUnauthorized }: Props) {
       showToast("序号必须大于 0", "error");
       return;
     }
-    if (!editAllAllowed && editAllowedCatIds.length === 0) {
-      showToast("请至少选择一个授权项目，或勾选全部项目", "error");
+    const payload: Record<string, unknown> = {};
+    if (editName.trim() !== editingJudge.name) {
+      payload.name = editName.trim();
+    }
+    if (order !== editingJudge.order) {
+      payload.order = order;
+    }
+    const previousIds = editingJudge.allowed_category_ids;
+    const nextIds = editAllAllowed ? [] : editAllowedCatIds;
+    const permsChanged =
+      editAllAllowed !== editingJudge.all_categories_allowed ||
+      previousIds.length !== nextIds.length ||
+      previousIds.some((id) => !nextIds.includes(id));
+    if (permsChanged) {
+      if (!editAllAllowed && nextIds.length === 0) {
+        showToast("请至少选择一个授权项目，或勾选全部项目", "error");
+        return;
+      }
+      payload.all_categories_allowed = editAllAllowed;
+      payload.allowed_category_ids = nextIds;
+    }
+    if (Object.keys(payload).length === 0) {
+      setEditOpen(false);
       return;
     }
-
     setSavingEdit(true);
     try {
       await api.updateJudge(editingJudge.id, {
-        name: editName.trim(),
-        order,
-        all_categories_allowed: editAllAllowed,
-        allowed_category_ids: editAllAllowed ? [] : editAllowedCatIds,
+        ...payload,
+        expected_version: editingJudge.version,
       });
       showToast("评委信息已更新", "success");
       setEditOpen(false);
@@ -259,6 +283,9 @@ export function JudgesTab({ onUnauthorized }: Props) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
         return;
+      }
+      if (err instanceof ApiError && err.status === 409) {
+        void loadAll();
       }
       showToast(err instanceof ApiError ? err.message : "更新评委失败", "error");
     } finally {

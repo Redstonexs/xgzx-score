@@ -190,6 +190,7 @@ func (s *Store) UpdateAdminUser(
 	role *domain.UserRole,
 	isActive *bool,
 	newPasswordHash *string,
+	expectedVersion string,
 ) (domain.AdminUser, bool, error) {
 	var updated domain.AdminUser
 	authChanged := false
@@ -201,6 +202,9 @@ func (s *Store) UpdateAdminUser(
 		existing, err := s.getAdminUserByIDQ(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		if expectedVersion != "" && expectedVersion != domain.AdminUserVersion(existing) {
+			return reqErr(http.StatusConflict, "该账号已被其他管理员修改，请刷新后重试")
 		}
 
 		if existing.Role == domain.UserRoleSuperAdmin {

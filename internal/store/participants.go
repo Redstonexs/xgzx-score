@@ -6,9 +6,19 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Redstonexs/xgzx-score/internal/domain"
 )
+
+const maxParticipantRemarkRunes = 500
+
+func validateParticipantRemark(remark string) error {
+	if utf8.RuneCountInString(remark) > maxParticipantRemarkRunes {
+		return reqErr(http.StatusBadRequest, "后台备注不能超过 %d 个字符", maxParticipantRemarkRunes)
+	}
+	return nil
+}
 
 func (s *Store) listParticipantsQ(ctx context.Context, q queryer, categoryID *int64) ([]domain.Participant, error) {
 	query := `
@@ -63,6 +73,9 @@ func (s *Store) GetParticipant(ctx context.Context, id int64) (domain.Participan
 }
 
 func (s *Store) insertParticipantQ(ctx context.Context, q queryer, p domain.Participant) (domain.Participant, error) {
+	if err := validateParticipantRemark(p.Remark); err != nil {
+		return domain.Participant{}, err
+	}
 	if p.SortOrder <= 0 {
 		var maxOrder sql.NullInt64
 		if err := q.QueryRowContext(ctx, `SELECT MAX(sort_order) FROM participants WHERE category_id = ?`, p.CategoryID).Scan(&maxOrder); err != nil {
@@ -165,6 +178,9 @@ func (s *Store) CreateParticipantChecked(ctx context.Context, p domain.Participa
 }
 
 func (s *Store) UpdateParticipant(ctx context.Context, p domain.Participant) (domain.Participant, error) {
+	if err := validateParticipantRemark(p.Remark); err != nil {
+		return domain.Participant{}, err
+	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE participants SET
 			category_id = ?,
@@ -191,7 +207,8 @@ var errRetryCategoryLock = errors.New("retry category lock")
 
 // UpdateParticipantChecked updates a participant inside a transaction while preventing cross-category moves
 // whenever the participant or either category already has submissions.
-func (s *Store) UpdateParticipantChecked(ctx context.Context, p domain.Participant) (domain.Participant, error) {
+// When remark is nil, the participant's existing remark is preserved.
+func (s *Store) UpdateParticipantChecked(ctx context.Context, p domain.Participant, remark *string) (domain.Participant, error) {
 	var preCatID int64
 	if err := s.db.QueryRowContext(ctx, `SELECT category_id FROM participants WHERE id = ?`, p.ID).Scan(&preCatID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -258,6 +275,14 @@ func (s *Store) UpdateParticipantChecked(ctx context.Context, p domain.Participa
 				}
 			}
 
+			remarkVal := existing.Remark
+			if remark != nil {
+				remarkVal = strings.TrimSpace(*remark)
+				if err := validateParticipantRemark(remarkVal); err != nil {
+					return err
+				}
+			}
+
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE participants SET
 					category_id = ?,
@@ -267,7 +292,7 @@ func (s *Store) UpdateParticipantChecked(ctx context.Context, p domain.Participa
 					description = ?,
 					remark = ?
 				WHERE id = ?
-			`, targetCatID, p.Name, sortOrder, p.Unit, p.Description, p.Remark, p.ID); err != nil {
+			`, targetCatID, p.Name, sortOrder, p.Unit, p.Description, remarkVal, p.ID); err != nil {
 				return err
 			}
 			updated, err = s.getParticipantQ(ctx, tx, p.ID)
@@ -320,6 +345,22 @@ func (s *Store) DeleteParticipant(ctx context.Context, id int64, force bool) (st
 			if actualCatID != catID {
 				catID = actualCatID
 				return errRetryCategoryLock
+			}
+
+			cfg, err := s.getSiteConfigQ(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if cfg.AllowScoring {
+				cat, err := s.getCategoryQ(ctx, tx, catID)
+				if err != nil {
+					return err
+				}
+				remaining := cat.ParticipantCount - 1
+				rule := domain.ResolveEffectiveRule(cfg, cat, remaining)
+				if rule.Mode == domain.ScoringModeVote && remaining > 0 && remaining < rule.VoteSelectCount {
+					return reqErr(http.StatusBadRequest, "删除后仅剩 %d 名选手，不足投票名额 %d 人，请先暂停评分或调整投票名额", remaining, rule.VoteSelectCount)
+				}
 			}
 
 			if !force {
@@ -509,6 +550,9 @@ func (s *Store) BatchImportParticipants(ctx context.Context, rows []domain.Impor
 			unit := strings.TrimSpace(r.Unit)
 			desc := strings.TrimSpace(r.Description)
 			remark := strings.TrimSpace(r.Remark)
+			if err := validateParticipantRemark(remark); err != nil {
+				return err
+			}
 
 			var existingID int64
 			err := tx.QueryRowContext(ctx, `

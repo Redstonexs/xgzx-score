@@ -47,18 +47,19 @@ func (s *Store) hydrateJudgePermissionsQ(ctx context.Context, q queryer, judges 
 		if judges[i].AllCategoriesAllowed {
 			judges[i].AllowedCategoryIDs = []int64{}
 			judges[i].AllowedCategoryNames = []string{}
-			continue
+		} else {
+			ids := idsMap[judges[i].ID]
+			names := namesMap[judges[i].ID]
+			if ids == nil {
+				ids = []int64{}
+			}
+			if names == nil {
+				names = []string{}
+			}
+			judges[i].AllowedCategoryIDs = ids
+			judges[i].AllowedCategoryNames = names
 		}
-		ids := idsMap[judges[i].ID]
-		names := namesMap[judges[i].ID]
-		if ids == nil {
-			ids = []int64{}
-		}
-		if names == nil {
-			names = []string{}
-		}
-		judges[i].AllowedCategoryIDs = ids
-		judges[i].AllowedCategoryNames = names
+		judges[i].Version = domain.JudgeVersion(judges[i])
 	}
 	return nil
 }
@@ -229,6 +230,7 @@ func (s *Store) UpdateJudge(
 	allowedCategoryIDs []int64,
 	allCategoriesAllowed bool,
 	updatePermissions bool,
+	expectedVersion string,
 ) (domain.Judge, error) {
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		// Lock all judges when sort_order changes (to serialize uniqueness check), otherwise lock just this judge row.
@@ -242,12 +244,12 @@ func (s *Store) UpdateJudge(
 			}
 		}
 
-		var exists int64
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM judges WHERE id = ?`, id).Scan(&exists); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
+		existing, err := s.getJudgeByIDQ(ctx, tx, id)
+		if err != nil {
 			return err
+		}
+		if expectedVersion != "" && expectedVersion != existing.Version {
+			return reqErr(http.StatusConflict, "该评委信息已被其他管理员修改，请刷新后重试")
 		}
 
 		setClauses := make([]string, 0, 4)

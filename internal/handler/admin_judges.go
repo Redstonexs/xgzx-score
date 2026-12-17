@@ -97,6 +97,7 @@ func (s *Server) handleUpdateJudge(w http.ResponseWriter, r *http.Request) {
 		IsActive             *bool    `json:"is_active"`
 		AllCategoriesAllowed *bool    `json:"all_categories_allowed"`
 		AllowedCategoryIDs   *[]int64 `json:"allowed_category_ids"`
+		ExpectedVersion      string   `json:"expected_version"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的请求格式")
@@ -160,7 +161,7 @@ func (s *Server) handleUpdateJudge(w http.ResponseWriter, r *http.Request) {
 		updatePerms = true
 	}
 
-	updated, err := s.store.UpdateJudge(r.Context(), id, namePtr, orderPtr, req.IsActive, allowedIDs, allAllowed, updatePerms)
+	updated, err := s.store.UpdateJudge(r.Context(), id, namePtr, orderPtr, req.IsActive, allowedIDs, allAllowed, updatePerms, strings.TrimSpace(req.ExpectedVersion))
 	if errors.Is(err, store.ErrDuplicateOrder) {
 		writeError(w, http.StatusConflict, "该评委序号已被占用")
 		return

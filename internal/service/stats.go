@@ -101,6 +101,8 @@ type CategoryScoreboard struct {
 }
 
 type ScoreboardSnapshot struct {
+	Epoch      string               `json:"epoch"`
+	Version    uint64               `json:"version"`
 	Summary    ScoreboardSummary    `json:"summary"`
 	Judges     []ScoreboardJudge    `json:"judges"`
 	Categories []CategoryScoreboard `json:"categories"`

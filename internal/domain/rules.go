@@ -61,22 +61,60 @@ func ResolveEffectiveRule(cfg SiteConfig, cat Category, participantCount int) Ef
 	return rule
 }
 
-// CategoryVersion computes a deterministic short fingerprint of the category's input-affecting
-// rule fields and ordered participant roster so judges detect stale rules or renamed/reordered rosters.
+// CategoryVersion fingerprints the active mode's input rules and the ordered judge-visible roster.
 func CategoryVersion(rule EffectiveRule, participants []Participant) string {
+	h := sha256.New()
+	if rule.Mode == ScoringModeVote {
+		_, _ = fmt.Fprintf(h, "mode=vote|vote=%d;", rule.VoteSelectCount)
+	} else {
+		_, _ = fmt.Fprintf(
+			h,
+			"mode=score|min=%d|max=%d|type=%s|dup=%t;",
+			int64(rule.ScoreMin),
+			int64(rule.ScoreMax),
+			rule.ScoreValueType,
+			rule.AllowDuplicateScores,
+		)
+	}
+	for _, p := range participants {
+		_, _ = fmt.Fprintf(h, "%d:%d:%q:%q:%q;", p.ID, p.SortOrder, p.Name, p.Unit, p.Description)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// AdminUserVersion identifies the account state seen by the editor.
+func AdminUserVersion(u AdminUser) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(
 		h,
-		"mode=%s|min=%d|max=%d|type=%s|dup=%t|vote=%d;",
-		rule.Mode,
-		int64(rule.ScoreMin),
-		int64(rule.ScoreMax),
-		rule.ScoreValueType,
-		rule.AllowDuplicateScores,
-		rule.VoteSelectCount,
+		"uid=%d|uname=%s|disp=%s|role=%s|active=%t|pver=%d|upd=%d",
+		u.ID,
+		u.Username,
+		u.DisplayName,
+		u.Role,
+		u.IsActive,
+		u.PasswordVersion,
+		u.UpdatedAt.UTC().UnixNano(),
 	)
-	for _, p := range participants {
-		_, _ = fmt.Fprintf(h, "%d:%d:%s:%s;", p.ID, p.SortOrder, p.Name, p.Unit)
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// JudgeVersion includes the permissions regardless of category display order.
+func JudgeVersion(j Judge) string {
+	ids := slices.Clone(j.AllowedCategoryIDs)
+	slices.Sort(ids)
+	h := sha256.New()
+	_, _ = fmt.Fprintf(
+		h,
+		"jid=%d|name=%s|ord=%d|active=%t|all=%t|",
+		j.ID,
+		j.Name,
+		j.SortOrder,
+		j.IsActive,
+		j.AllCategoriesAllowed,
+	)
+	for _, id := range ids {
+		_, _ = fmt.Fprintf(h, "%d,", id)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }

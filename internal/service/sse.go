@@ -12,6 +12,7 @@ import (
 // ScoreHub broadcasts scoreboard data and auth-version updates to SSE subscribers
 // and caches the built scoreboard snapshot per data version so N subscribers share one DB build.
 type ScoreHub struct {
+	epoch       string
 	mu          sync.Mutex
 	version     uint64
 	authVersion uint64
@@ -26,7 +27,9 @@ type ScoreHub struct {
 
 func NewScoreHub() *ScoreHub {
 	return &ScoreHub{
-		ch: make(chan struct{}),
+		// Fixed-width UTC timestamps let clients order responses across restarts.
+		epoch: time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"),
+		ch:    make(chan struct{}),
 	}
 }
 
@@ -122,6 +125,8 @@ func (h *ScoreHub) GetSnapshot(ctx context.Context, st *store.Store) (*Scoreboar
 		if err != nil {
 			return nil, nil, 0, err
 		}
+		snap.Epoch = h.epoch
+		snap.Version = ver
 		raw, err := json.Marshal(snap)
 		if err != nil {
 			return nil, nil, 0, err

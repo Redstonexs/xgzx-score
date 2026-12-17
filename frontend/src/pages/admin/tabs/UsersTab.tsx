@@ -153,16 +153,25 @@ export function UsersTab({ currentUserId, onUnauthorized }: UsersTabProps) {
         display_name?: string;
         role?: EditableRole;
         password?: string;
-      } = {
-        display_name: editDisplayName.trim(),
-      };
-      if (editTarget.id !== currentUserId && editTarget.role !== "super_admin") {
+      } = {};
+      const displayName = editDisplayName.trim();
+      if (displayName !== editTarget.display_name) {
+        payload.display_name = displayName;
+      }
+      if (editTarget.id !== currentUserId && editTarget.role !== "super_admin" && editRole !== editTarget.role) {
         payload.role = editRole;
       }
       if (editPassword.trim() !== "") {
         payload.password = editPassword;
       }
-      const res = await api.updateAdminUser(editTarget.id, payload);
+      if (Object.keys(payload).length === 0) {
+        setEditTarget(null);
+        return;
+      }
+      const res = await api.updateAdminUser(editTarget.id, {
+        ...payload,
+        expected_version: editTarget.version,
+      });
       showToast(res.message, "success");
       setEditTarget(null);
       await loadUsers();
@@ -170,6 +179,9 @@ export function UsersTab({ currentUserId, onUnauthorized }: UsersTabProps) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
         return;
+      }
+      if (err instanceof ApiError && err.status === 409) {
+        void loadUsers();
       }
       setEditError(err instanceof ApiError ? err.message : "保存修改失败");
     } finally {
@@ -179,13 +191,19 @@ export function UsersTab({ currentUserId, onUnauthorized }: UsersTabProps) {
 
   async function handleToggleActive(user: AdminUser, active: boolean) {
     try {
-      const res = await api.updateAdminUser(user.id, { is_active: active });
+      const res = await api.updateAdminUser(user.id, {
+        is_active: active,
+        expected_version: user.version,
+      });
       showToast(res.message, "success");
       await loadUsers();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
         return;
+      }
+      if (err instanceof ApiError && err.status === 409) {
+        void loadUsers();
       }
       showToast(err instanceof ApiError ? err.message : "更新账号状态失败", "error");
     }

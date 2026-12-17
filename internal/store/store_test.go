@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -355,13 +356,14 @@ func TestConcurrentVoteSubmissionEnforcesSingleSubmissionPerJudgeCategory(t *tes
 	tok := judges[0].Token
 
 	// Two goroutines race to vote for DIFFERENT participants for the same (judge, category).
+	catVer := catVersionForTest(t, st, cat.ID)
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for _, pid := range []int64{p1.ID, p2.ID} {
 		wg.Add(1)
 		go func(targetPID int64) {
 			defer wg.Done()
-			_, _, err := st.SubmitJudgeVotesTx(ctx, tok, cat.ID, []int64{targetPID}, "")
+			_, _, err := st.SubmitJudgeVotesTx(ctx, tok, cat.ID, []int64{targetPID}, catVer)
 			errs <- err
 		}(pid)
 	}
@@ -404,7 +406,7 @@ func TestRound2StoreInvariants(t *testing.T) {
 		if _, _, err := st.SubmitJudgeScoresTx(ctx, judges[0].Token, cat.ID, []ScoreSubmitEntry{
 			{ParticipantID: p1.ID, Score: ptrCenti(10000)},
 			{ParticipantID: p2.ID, Score: ptrCenti(8000)},
-		}, ""); err != nil {
+		}, catVersionForTest(t, st, cat.ID)); err != nil {
 			t.Fatalf("judge A submit failed: %v", err)
 		}
 
@@ -425,7 +427,7 @@ func TestRound2StoreInvariants(t *testing.T) {
 		if _, _, err := st.SubmitJudgeScoresTx(ctx, judges[1].Token, cat.ID, []ScoreSubmitEntry{
 			{ParticipantID: p1.ID, Score: ptrCenti(9500)},
 			{ParticipantID: p2.ID, Score: ptrCenti(8500)},
-		}, ""); err != nil {
+		}, catVersionForTest(t, st, cat.ID)); err != nil {
 			t.Fatalf("judge B should submit on frozen 100-point scale, got: %v", err)
 		}
 	})
@@ -446,10 +448,11 @@ func TestRound2StoreInvariants(t *testing.T) {
 		judges, _ := st.BatchCreateJudges(ctx, []string{"评委A", "评委B"}, 0, "")
 
 		// Judge A votes {甲, 乙}; Judge B votes {乙, 丙}.
-		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[0].Token, cat.ID, []int64{pA.ID, pB.ID}, ""); err != nil {
+		ver3 := catVersionForTest(t, st, cat.ID)
+		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[0].Token, cat.ID, []int64{pA.ID, pB.ID}, ver3); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[1].Token, cat.ID, []int64{pB.ID, pC.ID}, ""); err != nil {
+		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[1].Token, cat.ID, []int64{pB.ID, pC.ID}, ver3); err != nil {
 			t.Fatal(err)
 		}
 
@@ -469,7 +472,7 @@ func TestRound2StoreInvariants(t *testing.T) {
 		}
 
 		// Judge A can now re-vote {乙, 丙} cleanly!
-		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[0].Token, cat.ID, []int64{pB.ID, pC.ID}, ""); err != nil {
+		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[0].Token, cat.ID, []int64{pB.ID, pC.ID}, catVersionForTest(t, st, cat.ID)); err != nil {
 			t.Fatalf("expected Judge A to re-vote cleanly after rollback, got: %v", err)
 		}
 	})
@@ -564,7 +567,8 @@ func TestRound2StoreInvariants(t *testing.T) {
 		judges, _ := st.BatchCreateJudges(ctx, []string{"J1", "J2"}, 0, "")
 
 		// Judge 1 votes 2 people (global rule); frozen category MUST store vote_select_count=2!
-		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[0].Token, cid, []int64{p1.ID, p2.ID}, ""); err != nil {
+		ver := catVersionForTest(t, st, cid)
+		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[0].Token, cid, []int64{p1.ID, p2.ID}, ver); err != nil {
 			t.Fatalf("J1 vote failed: %v", err)
 		}
 		catReloaded, _ := st.GetCategory(ctx, cid)
@@ -572,13 +576,32 @@ func TestRound2StoreInvariants(t *testing.T) {
 			t.Fatalf("expected frozen vote_select_count=2, got %+v", catReloaded.VoteSelectCount)
 		}
 		// Judge 2 trying to vote 1 person must be rejected!
-		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[1].Token, cid, []int64{p3.ID}, ""); err == nil {
+		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[1].Token, cid, []int64{p3.ID}, catVersionForTest(t, st, cid)); err == nil {
 			t.Fatal("expected J2 voting 1 participant to be rejected")
 		}
 	})
 }
 
 func ptrCenti(v domain.CentiScore) *domain.CentiScore { return &v }
+
+func catVersionForTest(t *testing.T, st *Store, catID int64) string {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := st.GetSiteConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetSiteConfig failed: %v", err)
+	}
+	cat, err := st.GetCategory(ctx, catID)
+	if err != nil {
+		t.Fatalf("GetCategory(%d) failed: %v", catID, err)
+	}
+	parts, err := st.ListParticipants(ctx, &catID)
+	if err != nil {
+		t.Fatalf("ListParticipants(%d) failed: %v", catID, err)
+	}
+	rule := domain.ResolveEffectiveRule(cfg, cat, len(parts))
+	return domain.CategoryVersion(rule, parts)
+}
 
 func TestRound3StoreInvariants(t *testing.T) {
 	t.Run("P1-1 partial UpdateJudge preserves restricted permissions", func(t *testing.T) {
@@ -594,11 +617,11 @@ func TestRound3StoreInvariants(t *testing.T) {
 			t.Fatal(err)
 		}
 		f := false
-		if _, err := st.UpdateJudge(ctx, jid, nil, nil, &f, nil, false, false); err != nil {
+		if _, err := st.UpdateJudge(ctx, jid, nil, nil, &f, nil, false, false, ""); err != nil {
 			t.Fatal(err)
 		}
 		tr := true
-		updated, err := st.UpdateJudge(ctx, jid, nil, nil, &tr, nil, false, false)
+		updated, err := st.UpdateJudge(ctx, jid, nil, nil, &tr, nil, false, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -615,7 +638,7 @@ func TestRound3StoreInvariants(t *testing.T) {
 		p1, _ := st.CreateParticipant(ctx, domain.Participant{CategoryID: cat.ID, Name: "甲", SortOrder: 1})
 		judges, _ := st.BatchCreateJudges(ctx, []string{"评委"}, 0, "")
 		sc := domain.CentiScore(9000)
-		if _, _, err := st.SubmitJudgeScoresTx(ctx, judges[0].Token, cat.ID, []ScoreSubmitEntry{{ParticipantID: p1.ID, Score: &sc}}, ""); err != nil {
+		if _, _, err := st.SubmitJudgeScoresTx(ctx, judges[0].Token, cat.ID, []ScoreSubmitEntry{{ParticipantID: p1.ID, Score: &sc}}, catVersionForTest(t, st, cat.ID)); err != nil {
 			t.Fatal(err)
 		}
 
@@ -694,7 +717,7 @@ func TestRound3StoreInvariants(t *testing.T) {
 		staleVer := domain.CategoryVersion(rule, parts)
 
 		// Rename participant (same ID, same count, no submissions yet -> version changes!).
-		if _, err := st.UpdateParticipantChecked(ctx, domain.Participant{ID: p1.ID, CategoryID: cat.ID, Name: "新名", SortOrder: 1}); err != nil {
+		if _, err := st.UpdateParticipantChecked(ctx, domain.Participant{ID: p1.ID, CategoryID: cat.ID, Name: "新名", SortOrder: 1}, nil); err != nil {
 			t.Fatal(err)
 		}
 
@@ -747,11 +770,11 @@ func TestAdminUsersAndSuperAdminProtection(t *testing.T) {
 		}
 	}
 	demoteRole := domain.UserRoleAdmin
-	if _, _, err := st.UpdateAdminUser(ctx, superUser.ID, nil, &demoteRole, nil, nil); err == nil {
+	if _, _, err := st.UpdateAdminUser(ctx, superUser.ID, nil, &demoteRole, nil, nil, ""); err == nil {
 		t.Fatal("expected demoting super_admin to fail")
 	}
 	inactive := false
-	if _, _, err := st.UpdateAdminUser(ctx, superUser.ID, nil, nil, &inactive, nil); err == nil {
+	if _, _, err := st.UpdateAdminUser(ctx, superUser.ID, nil, nil, &inactive, nil, ""); err == nil {
 		t.Fatal("expected disabling super_admin to fail")
 	}
 
@@ -774,7 +797,7 @@ func TestAdminUsersAndSuperAdminProtection(t *testing.T) {
 
 	// Changing role bumps PasswordVersion and reports authChanged=true.
 	newRole := domain.UserRoleAdmin
-	updatedTeach, authChanged, err := st.UpdateAdminUser(ctx, teach.ID, nil, &newRole, nil, nil)
+	updatedTeach, authChanged, err := st.UpdateAdminUser(ctx, teach.ID, nil, &newRole, nil, nil, domain.AdminUserVersion(teach))
 	if err != nil || !authChanged || updatedTeach.PasswordVersion != teach.PasswordVersion+1 {
 		t.Fatalf("expected role update authChanged=true and version bump, err=%v changed=%v user=%+v", err, authChanged, updatedTeach)
 	}
@@ -825,6 +848,7 @@ func TestParticipantRemarkCRUDImportAndLegacyMigration(t *testing.T) {
 			t.Fatalf("unexpected created participant: %+v", p)
 		}
 
+		newRemark := "李四"
 		updated, err := st.UpdateParticipantChecked(ctx, domain.Participant{
 			ID:          p.ID,
 			CategoryID:  cat.ID,
@@ -832,8 +856,7 @@ func TestParticipantRemarkCRUDImportAndLegacyMigration(t *testing.T) {
 			SortOrder:   p.SortOrder,
 			Unit:        p.Unit,
 			Description: p.Description,
-			Remark:      "李四",
-		})
+		}, &newRemark)
 		if err != nil || updated.Remark != "李四" {
 			t.Fatalf("UpdateParticipantChecked remark failed: err=%v p=%+v", err, updated)
 		}
@@ -882,6 +905,156 @@ func TestParticipantRemarkCRUDImportAndLegacyMigration(t *testing.T) {
 		hasCol, err := st.hasColumn(ctx, "participants", "remark")
 		if err != nil || !hasCol {
 			t.Fatalf("expected participants.remark after Migrate, hasCol=%v err=%v", hasCol, err)
+		}
+	})
+}
+
+func TestRound4StoreInvariants(t *testing.T) {
+	t.Run("P1-1 optimistic locking rejects stale user and judge edits", func(t *testing.T) {
+		st := openTestStore(t)
+		ctx := context.Background()
+
+		u, err := st.CreateAdminUser(ctx, "alice", "Alice", domain.UserRoleAdmin, "h1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		staleUserVer := domain.AdminUserVersion(u)
+		viewerRole := domain.UserRoleViewer
+		if _, _, err := st.UpdateAdminUser(ctx, u.ID, nil, &viewerRole, nil, nil, staleUserVer); err != nil {
+			t.Fatalf("first update failed: %v", err)
+		}
+		disp := "Alice New"
+		if _, _, err := st.UpdateAdminUser(ctx, u.ID, &disp, nil, nil, nil, staleUserVer); err == nil {
+			t.Fatal("expected 409 conflict on stale admin user version")
+		} else {
+			var re *RequestError
+			if !errors.As(err, &re) || re.Status != http.StatusConflict {
+				t.Fatalf("expected 409 RequestError, got %v", err)
+			}
+		}
+
+		cat, _ := st.CreateCategory(ctx, domain.Category{Name: "A", SortOrder: 1})
+		judges, _ := st.BatchCreateJudges(ctx, []string{"评委甲"}, 0, "")
+		staleJudgeVer := judges[0].Version
+		if staleJudgeVer == "" {
+			t.Fatal("expected non-empty Judge.Version")
+		}
+		if _, err := st.UpdateJudge(ctx, judges[0].ID, nil, nil, nil, []int64{cat.ID}, false, true, staleJudgeVer); err != nil {
+			t.Fatalf("first judge update failed: %v", err)
+		}
+		newName := "评委甲改名"
+		if _, err := st.UpdateJudge(ctx, judges[0].ID, &newName, nil, nil, nil, false, false, staleJudgeVer); err == nil {
+			t.Fatal("expected 409 conflict on stale judge version")
+		} else {
+			var re *RequestError
+			if !errors.As(err, &re) || re.Status != http.StatusConflict {
+				t.Fatalf("expected 409 RequestError, got %v", err)
+			}
+		}
+	})
+
+	t.Run("P1-2 & P2-2 submissions require a version and ignore the other mode's rules", func(t *testing.T) {
+		st := openTestStore(t)
+		ctx := context.Background()
+
+		catScore, _ := st.CreateCategory(ctx, domain.Category{Name: "打分组", ScoringMode: domain.ScoringModeScore})
+		p1, _ := st.CreateParticipant(ctx, domain.Participant{CategoryID: catScore.ID, Name: "甲", SortOrder: 1})
+		sel := 1
+		catVote, _ := st.CreateCategory(ctx, domain.Category{Name: "投票组", ScoringMode: domain.ScoringModeVote, VoteSelectCount: &sel})
+		pv1, _ := st.CreateParticipant(ctx, domain.Participant{CategoryID: catVote.ID, Name: "V1", SortOrder: 1})
+		judges, _ := st.BatchCreateJudges(ctx, []string{"评委1"}, 0, "")
+
+		scoreVer := catVersionForTest(t, st, catScore.ID)
+		voteVer := catVersionForTest(t, st, catVote.ID)
+		if _, err := st.UpdateSiteConfigChecked(ctx, func(cfg *domain.SiteConfig) error {
+			cfg.VoteSelectCount = 5
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if scoreVer != catVersionForTest(t, st, catScore.ID) {
+			t.Fatal("changing vote quota invalidated a score draft")
+		}
+		if _, err := st.UpdateSiteConfigChecked(ctx, func(cfg *domain.SiteConfig) error {
+			cfg.ScoreMin = 200
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if voteVer != catVersionForTest(t, st, catVote.ID) || scoreVer == catVersionForTest(t, st, catScore.ID) {
+			t.Fatal("changing score range must invalidate only the score draft")
+		}
+
+		sc := domain.CentiScore(9000)
+		_, _, err := st.SubmitJudgeScoresTx(ctx, judges[0].Token, catScore.ID, []ScoreSubmitEntry{{ParticipantID: p1.ID, Score: &sc}}, "")
+		var re *RequestError
+		if !errors.As(err, &re) || re.Status != http.StatusConflict || re.Extra["code"] != "RULE_OR_ROSTER_CHANGED" {
+			t.Fatalf("expected 409 RULE_OR_ROSTER_CHANGED on empty expectedVersion (score), got %v", err)
+		}
+
+		_, _, err = st.SubmitJudgeVotesTx(ctx, judges[0].Token, catVote.ID, []int64{pv1.ID}, "")
+		if !errors.As(err, &re) || re.Status != http.StatusConflict || re.Extra["code"] != "RULE_OR_ROSTER_CHANGED" {
+			t.Fatalf("expected 409 RULE_OR_ROSTER_CHANGED on empty expectedVersion (vote), got %v", err)
+		}
+	})
+
+	t.Run("P2-1 open voting quota and P2-3 & P2-4 remark preservation and length", func(t *testing.T) {
+		st := openTestStore(t)
+		ctx := context.Background()
+
+		sel := 2
+		cat, _ := st.CreateCategory(ctx, domain.Category{Name: "二选投票", ScoringMode: domain.ScoringModeVote, VoteSelectCount: &sel})
+		p1, _ := st.CreateParticipant(ctx, domain.Participant{CategoryID: cat.ID, Name: "甲", SortOrder: 1, Remark: "原始备注"})
+		_, _ = st.CreateParticipant(ctx, domain.Participant{CategoryID: cat.ID, Name: "乙", SortOrder: 2})
+
+		// While allow_scoring=true, deleting down to 1 (< VoteSelectCount=2) must fail 400.
+		for _, force := range []bool{false, true} {
+			_, _, err := st.DeleteParticipant(ctx, p1.ID, force)
+			var re *RequestError
+			if !errors.As(err, &re) || re.Status != http.StatusBadRequest {
+				t.Fatalf("expected 400 deleting below vote quota with force=%t, got %v", force, err)
+			}
+		}
+
+		// P2-3: UpdateParticipantChecked with nil remark keeps existing remark.
+		kept, err := st.UpdateParticipantChecked(ctx, domain.Participant{
+			ID:         p1.ID,
+			CategoryID: cat.ID,
+			Name:       "甲新名",
+			SortOrder:  1,
+		}, nil)
+		if err != nil || kept.Remark != "原始备注" {
+			t.Fatalf("expected nil remark to preserve '原始备注', got err=%v p=%+v", err, kept)
+		}
+
+		limit := strings.Repeat("字", 500)
+		if updated, err := st.UpdateParticipantChecked(ctx, kept, &limit); err != nil || updated.Remark != limit {
+			t.Fatalf("500 characters must be accepted intact, got %v", err)
+		}
+		tooLong := limit + "字"
+		checkTooLong := func(err error) {
+			t.Helper()
+			var re *RequestError
+			if !errors.As(err, &re) || re.Status != http.StatusBadRequest || !strings.Contains(re.Message, "500") {
+				t.Fatalf("expected 400 mentioning the 500-character limit, got %v", err)
+			}
+		}
+		_, err = st.CreateParticipantChecked(ctx, domain.Participant{CategoryID: cat.ID, Name: "超长", Remark: tooLong}, "")
+		checkTooLong(err)
+		_, err = st.UpdateParticipantChecked(ctx, kept, &tooLong)
+		checkTooLong(err)
+		_, err = st.BatchImportParticipants(ctx, []domain.ImportParticipantRow{{CategoryName: cat.Name, Name: "丙", SortOrder: 3, Remark: tooLong}})
+		checkTooLong(err)
+
+		// Pausing scoring allows deleting down to 1 participant cleanly.
+		if _, err := st.UpdateSiteConfigChecked(ctx, func(cfg *domain.SiteConfig) error {
+			cfg.AllowScoring = false
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.DeleteParticipant(ctx, p1.ID, false); err != nil {
+			t.Fatalf("expected delete to succeed when scoring paused, got %v", err)
 		}
 	})
 }

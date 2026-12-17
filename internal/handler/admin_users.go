@@ -80,10 +80,11 @@ func (s *Server) handleUpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 	currentUser, _ := authUserFromContext(r.Context())
 
 	var req struct {
-		DisplayName *string          `json:"display_name"`
-		Role        *domain.UserRole `json:"role"`
-		IsActive    *bool            `json:"is_active"`
-		Password    *string          `json:"password"`
+		DisplayName     *string          `json:"display_name"`
+		Role            *domain.UserRole `json:"role"`
+		IsActive        *bool            `json:"is_active"`
+		Password        *string          `json:"password"`
+		ExpectedVersion string           `json:"expected_version"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的请求格式")
@@ -120,7 +121,7 @@ func (s *Server) handleUpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 		passwordHash = &h
 	}
 
-	updated, authChanged, err := s.store.UpdateAdminUser(r.Context(), id, req.DisplayName, req.Role, req.IsActive, passwordHash)
+	updated, authChanged, err := s.store.UpdateAdminUser(r.Context(), id, req.DisplayName, req.Role, req.IsActive, passwordHash, strings.TrimSpace(req.ExpectedVersion))
 	if err != nil {
 		writeStoreError(w, err, "更新用户失败")
 		return

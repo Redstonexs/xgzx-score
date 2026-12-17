@@ -422,13 +422,14 @@ func TestMySQLConcurrencyVoteRace(t *testing.T) {
 		{pIDs[0], pIDs[3]},
 		{pIDs[0], pIDs[2]},
 	}
+	ver := catVersionForTest(t, st, cat.ID)
 	for g := 0; g < 10; g++ {
 		wg.Add(1)
 		pair := combos[g%len(combos)]
 		go func(ids []int64) {
 			defer wg.Done()
 			<-start
-			if _, _, err := st.SubmitJudgeVotesTx(ctx, tok, cat.ID, ids, ""); err == nil {
+			if _, _, err := st.SubmitJudgeVotesTx(ctx, tok, cat.ID, ids, ver); err == nil {
 				okCount.Add(1)
 			} else {
 				errCount.Add(1)
@@ -493,6 +494,7 @@ func TestMySQLConcurrencyScoreVsParticipantAdd(t *testing.T) {
 			t.Fatalf("CreateParticipant p2 failed: %v", err)
 		}
 
+		catVer := catVersionForTest(t, st, cat.ID)
 		var submitErr, addErr error
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -503,7 +505,7 @@ func TestMySQLConcurrencyScoreVsParticipantAdd(t *testing.T) {
 			_, _, submitErr = st.SubmitJudgeScoresTx(ctx, tok, cat.ID, []ScoreSubmitEntry{
 				{ParticipantID: p1.ID, Score: &sc},
 				{ParticipantID: p2.ID, Score: &sc},
-			}, "")
+			}, catVer)
 		}()
 		go func() {
 			defer wg.Done()
@@ -598,6 +600,7 @@ func TestMySQLConcurrencyConfigVsScoreSubmit(t *testing.T) {
 			t.Fatalf("CreateParticipant failed: %v", err)
 		}
 
+		catVer := catVersionForTest(t, st, cat.ID)
 		var submitErr, cfgErr error
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -607,7 +610,7 @@ func TestMySQLConcurrencyConfigVsScoreSubmit(t *testing.T) {
 			<-start
 			_, _, submitErr = st.SubmitJudgeScoresTx(ctx, tok, cat.ID, []ScoreSubmitEntry{
 				{ParticipantID: p1.ID, Score: &sc90},
-			}, "")
+			}, catVer)
 		}()
 		go func() {
 			defer wg.Done()
@@ -667,11 +670,12 @@ func TestMySQLConcurrencyVoteDeleteRollbackVsSubmit(t *testing.T) {
 		p3, _ := st.CreateParticipant(ctx, domain.Participant{CategoryID: cat.ID, Name: "保留乙", SortOrder: 3})
 
 		// Judge 0 votes for P1, P2 before race.
-		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[0].Token, cat.ID, []int64{p1.ID, p2.ID}, ""); err != nil {
+		if _, _, err := st.SubmitJudgeVotesTx(ctx, judges[0].Token, cat.ID, []int64{p1.ID, p2.ID}, catVersionForTest(t, st, cat.ID)); err != nil {
 			t.Fatalf("initial vote failed: %v", err)
 		}
 
 		// Race: Judge 1 submits vote for P1, P3 while Admin force-deletes P1.
+		raceVer := catVersionForTest(t, st, cat.ID)
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		var delErr error
@@ -679,7 +683,7 @@ func TestMySQLConcurrencyVoteDeleteRollbackVsSubmit(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _, _ = st.SubmitJudgeVotesTx(ctx, judges[1].Token, cat.ID, []int64{p1.ID, p3.ID}, "")
+			_, _, _ = st.SubmitJudgeVotesTx(ctx, judges[1].Token, cat.ID, []int64{p1.ID, p3.ID}, raceVer)
 		}()
 		go func() {
 			defer wg.Done()
@@ -801,6 +805,7 @@ func TestMySQLReadOnlySnapshotConsistency(t *testing.T) {
 	}
 
 	var writers sync.WaitGroup
+	catVer := catVersionForTest(t, st, cat.ID)
 	for _, j := range judges {
 		j := j
 		writers.Add(1)
@@ -811,7 +816,7 @@ func TestMySQLReadOnlySnapshotConsistency(t *testing.T) {
 				sc := domain.CentiScore(7000 + idx*500)
 				entries = append(entries, ScoreSubmitEntry{ParticipantID: pid, Score: &sc})
 			}
-			if _, _, err := st.SubmitJudgeScoresTx(ctx, j.Token, cat.ID, entries, ""); err != nil {
+			if _, _, err := st.SubmitJudgeScoresTx(ctx, j.Token, cat.ID, entries, catVer); err != nil {
 				readerMu.Lock()
 				if readerErr == nil {
 					readerErr = fmt.Errorf("judge %d submit failed: %w", j.ID, err)
@@ -840,7 +845,7 @@ func TestMySQLConcurrencyJudgePermsVsActive(t *testing.T) {
 	}
 
 	catA, _ := st.CreateCategory(ctx, domain.Category{Name: "项目A", SortOrder: 1})
-	_, _ = st.CreateCategory(ctx, domain.Category{Name: "项目B", SortOrder: 2})
+	catB, _ := st.CreateCategory(ctx, domain.Category{Name: "项目B", SortOrder: 2})
 
 	for iter := 0; iter < 15; iter++ {
 		judges, err := st.BatchCreateJudges(ctx, []string{fmt.Sprintf("竞态评委-%d", iter)}, 0, "")
@@ -849,7 +854,7 @@ func TestMySQLConcurrencyJudgePermsVsActive(t *testing.T) {
 		}
 		jid := judges[0].ID
 		f := false
-		if _, err := st.UpdateJudge(ctx, jid, nil, nil, &f, nil, false, false); err != nil {
+		if _, err := st.UpdateJudge(ctx, jid, nil, nil, &f, nil, false, false, ""); err != nil {
 			t.Fatalf("disable judge failed: %v", err)
 		}
 
@@ -866,7 +871,7 @@ func TestMySQLConcurrencyJudgePermsVsActive(t *testing.T) {
 			defer wg.Done()
 			<-start
 			tr := true
-			_, activeErr = st.UpdateJudge(ctx, jid, nil, nil, &tr, nil, false, false)
+			_, activeErr = st.UpdateJudge(ctx, jid, nil, nil, &tr, nil, false, false, "")
 		}()
 		close(start)
 		wg.Wait()
@@ -882,6 +887,32 @@ func TestMySQLConcurrencyJudgePermsVsActive(t *testing.T) {
 			t.Fatalf("iter %d: concurrent active toggle clobbered restricted permissions: %+v", iter, jAfter)
 		}
 	}
+
+	t.Run("only one permission edit may use the same version", func(t *testing.T) {
+		judges, err := st.BatchCreateJudges(ctx, []string{"并发授权"}, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		judge := judges[0]
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, cid := range []int64{catA.ID, catB.ID} {
+			go func() {
+				<-start
+				_, err := st.UpdateJudge(ctx, judge.ID, nil, nil, nil, []int64{cid}, false, true, judge.Version)
+				results <- err
+			}()
+		}
+		close(start)
+		first, second := <-results, <-results
+		if first != nil {
+			first, second = second, first
+		}
+		var conflict *RequestError
+		if first != nil || !errors.As(second, &conflict) || conflict.Status != http.StatusConflict {
+			t.Fatalf("expected one success and one version conflict, got %v and %v", first, second)
+		}
+	})
 }
 
 func TestMySQLConcurrencyNonForceDelete(t *testing.T) {
@@ -908,6 +939,7 @@ func TestMySQLConcurrencyNonForceDelete(t *testing.T) {
 		pDel, _ := st.CreateParticipant(ctx, domain.Participant{CategoryID: vCat.ID, Name: "甲", SortOrder: 1})
 		_, _ = st.CreateParticipant(ctx, domain.Participant{CategoryID: vCat.ID, Name: "乙", SortOrder: 2})
 
+		vCatVer := catVersionForTest(t, st, vCat.ID)
 		var voteErr, delPErr error
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -915,7 +947,7 @@ func TestMySQLConcurrencyNonForceDelete(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _, voteErr = st.SubmitJudgeVotesTx(ctx, judges[1].Token, vCat.ID, []int64{pDel.ID}, "")
+			_, _, voteErr = st.SubmitJudgeVotesTx(ctx, judges[1].Token, vCat.ID, []int64{pDel.ID}, vCatVer)
 		}()
 		go func() {
 			defer wg.Done()
@@ -976,6 +1008,7 @@ func TestMySQLConcurrencyNonForceDelete(t *testing.T) {
 	sCat, _ := st.CreateCategory(ctx, domain.Category{Name: "删评委评分竞态", SortOrder: 99, ScoringMode: domain.ScoringModeScore})
 	sp, _ := st.CreateParticipant(ctx, domain.Participant{CategoryID: sCat.ID, Name: "唯一选手", SortOrder: 1})
 	sc := domain.CentiScore(8800)
+	sCatVer := catVersionForTest(t, st, sCat.ID)
 	var subErr, delJErr error
 	start3 := make(chan struct{})
 	var wg3 sync.WaitGroup
@@ -983,7 +1016,7 @@ func TestMySQLConcurrencyNonForceDelete(t *testing.T) {
 	go func() {
 		defer wg3.Done()
 		<-start3
-		_, _, subErr = st.SubmitJudgeScoresTx(ctx, judges[0].Token, sCat.ID, []ScoreSubmitEntry{{ParticipantID: sp.ID, Score: &sc}}, "")
+		_, _, subErr = st.SubmitJudgeScoresTx(ctx, judges[0].Token, sCat.ID, []ScoreSubmitEntry{{ParticipantID: sp.ID, Score: &sc}}, sCatVer)
 	}()
 	go func() {
 		defer wg3.Done()
@@ -1052,7 +1085,7 @@ func TestMySQLConcurrencyBatchCreateJudgesOrder(t *testing.T) {
 
 	// Verify toggling is_active on a created judge succeeds cleanly without ErrDuplicateOrder.
 	f := false
-	if _, err := st.UpdateJudge(ctx, all[0].ID, nil, nil, &f, nil, false, false); err != nil {
+	if _, err := st.UpdateJudge(ctx, all[0].ID, nil, nil, &f, nil, false, false, ""); err != nil {
 		t.Fatalf("disabling judge after concurrent batch create failed: %v", err)
 	}
 }

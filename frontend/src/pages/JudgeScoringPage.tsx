@@ -36,17 +36,6 @@ interface DraftStore {
   rule_keys: Record<string, string>;
 }
 
-function ruleScaleKey(rule: EffectiveRule): string {
-  return JSON.stringify({
-    mode: rule.mode,
-    min: rule.score_min,
-    max: rule.score_max,
-    type: rule.score_value_type,
-    dup: rule.allow_duplicate_scores,
-    vote: rule.vote_select_count,
-  });
-}
-
 function readDraftStore(token: string): DraftStore {
   try {
     const raw = localStorage.getItem(`xgzx_draft_${token}`);
@@ -68,6 +57,13 @@ function writeDraftStore(token: string, store: DraftStore) {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function clearCategoryDraft(token: string, key: string, store = readDraftStore(token)) {
+  delete store.scores[key];
+  delete store.votes[key];
+  delete store.rule_keys[key];
+  writeDraftStore(token, store);
 }
 
 function parseHundredths(raw: string): number | null {
@@ -177,8 +173,8 @@ export function JudgeScoringPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
-  const initializedRef = useRef(false);
-  const confirmSigRef = useRef("");
+  const draftVersionRef = useRef<string | null>(null);
+  const confirmVersionRef = useRef("");
 
   const load = useCallback(
     async (silent = false) => {
@@ -192,84 +188,42 @@ export function JudgeScoringPage() {
         const catKey = String(catIdNum);
 
         if (res.submitted_categories.includes(catIdNum)) {
-          const store = readDraftStore(token);
-          if (store.scores[catKey] || store.votes[catKey] || store.rule_keys[catKey]) {
-            delete store.scores[catKey];
-            delete store.votes[catKey];
-            delete store.rule_keys[catKey];
-            writeDraftStore(token, store);
-          }
+          clearCategoryDraft(token, catKey);
           setScoreDrafts({});
           setVoteDraft([]);
-          initializedRef.current = true;
+          draftVersionRef.current = null;
           return;
         }
+        if (!cat) return;
 
-        const curRuleKey = cat ? ruleScaleKey(cat.effective_rule) : "";
-        const validIds = new Set((cat?.participants ?? []).map((p) => p.id));
-        if (!silent || !initializedRef.current) {
-          const saved = readDraftStore(token);
-          if (cat && saved.rule_keys[catKey] && saved.rule_keys[catKey] !== curRuleKey) {
-            saved.scores[catKey] = {};
-            saved.votes[catKey] = [];
-            saved.rule_keys[catKey] = curRuleKey;
-            writeDraftStore(token, saved);
-            setScoreDrafts({});
-            setVoteDraft([]);
-            setTouched({});
-            showToast("评分规则已变更，已清空旧规则草稿，请重新填写", "info");
-            initializedRef.current = true;
-            return;
-          }
-          const sc = pruneScoresDraft(saved.scores[catKey] ?? {}, validIds);
-          const vt = pruneVotesDraft(saved.votes[catKey] ?? [], validIds);
-          if (sc.changed || vt.changed || (cat && !saved.rule_keys[catKey])) {
-            saved.scores[catKey] = sc.pruned;
-            saved.votes[catKey] = vt.pruned;
-            if (cat) saved.rule_keys[catKey] = curRuleKey;
-            writeDraftStore(token, saved);
-          }
-          setScoreDrafts(sc.pruned);
-          setVoteDraft(vt.pruned);
-          initializedRef.current = true;
-        } else if (cat) {
-          const store = readDraftStore(token);
-          if (store.rule_keys[catKey] && store.rule_keys[catKey] !== curRuleKey) {
-            store.scores[catKey] = {};
-            store.votes[catKey] = [];
-            store.rule_keys[catKey] = curRuleKey;
-            writeDraftStore(token, store);
-            setScoreDrafts({});
-            setVoteDraft([]);
-            setTouched({});
-            showToast("评分规则已变更，已清空旧规则草稿，请重新填写", "info");
-            return;
-          }
-          let storeDirty = false;
-          if (!store.rule_keys[catKey]) {
-            store.rule_keys[catKey] = curRuleKey;
-            storeDirty = true;
-          }
-          setScoreDrafts((prev) => {
-            const sc = pruneScoresDraft(prev, validIds);
-            if (sc.changed) {
-              store.scores[catKey] = sc.pruned;
-              storeDirty = true;
-            }
-            return sc.changed ? sc.pruned : prev;
-          });
-          setVoteDraft((prev) => {
-            const vt = pruneVotesDraft(prev, validIds);
-            if (vt.changed) {
-              store.votes[catKey] = vt.pruned;
-              storeDirty = true;
-            }
-            return vt.changed ? vt.pruned : prev;
-          });
-          if (storeDirty) {
-            writeDraftStore(token, store);
-          }
+        // A focus refresh must compare the on-screen draft even if storage was unavailable.
+        const previousVersion = draftVersionRef.current;
+        draftVersionRef.current = cat.version;
+        if (silent && previousVersion === cat.version) return;
+
+        const saved = readDraftStore(token);
+        const hasSavedDraft = Object.keys(saved.scores[catKey] ?? {}).length > 0 ||
+          (saved.votes[catKey]?.length ?? 0) > 0;
+        const staleDraft = hasSavedDraft && saved.rule_keys[catKey] !== cat.version;
+        if (staleDraft) clearCategoryDraft(token, catKey, saved);
+        if (staleDraft || (previousVersion !== null && previousVersion !== cat.version)) {
+          setTouched({});
+          setSubmitAttempted(false);
+          setSubmitError("");
+          setConfirmOpen(false);
+          showToast("评分规则或选手名单已变更，已清空旧草稿，请重新核对并填写", "info");
         }
+
+        const validIds = new Set(cat.participants.map((p) => p.id));
+        const sc = pruneScoresDraft(saved.scores[catKey] ?? {}, validIds);
+        const vt = pruneVotesDraft(saved.votes[catKey] ?? [], validIds);
+        if (sc.changed || vt.changed) {
+          saved.scores[catKey] = sc.pruned;
+          saved.votes[catKey] = vt.pruned;
+          writeDraftStore(token, saved);
+        }
+        setScoreDrafts(sc.pruned);
+        setVoteDraft(vt.pruned);
       } catch (err) {
         if (!silent) {
           setError(err instanceof ApiError ? err.message : "加载评分数据失败");
@@ -284,7 +238,7 @@ export function JudgeScoringPage() {
   );
 
   useEffect(() => {
-    initializedRef.current = false;
+    draftVersionRef.current = null;
     setLoading(true);
     void load(false);
   }, [load]);
@@ -350,30 +304,14 @@ export function JudgeScoringPage() {
     return Object.keys(fieldErrors).length === 0;
   }, [data, category, isSubmitted, isVoteMode, voteQuotaInvalid, voteDraft, validParticipantIds, fieldErrors]);
 
-  const categorySnapshotSig = useMemo(() => {
-    if (!category || !data) return "";
-    return JSON.stringify({
-      allow_scoring: data.allow_scoring,
-      is_submitted: isSubmitted,
-      version: category.version,
-      participants: category.participants.map((p) => ({
-        id: p.id,
-        name: p.name,
-        order: p.order,
-        unit: p.unit,
-      })),
-      rule: category.effective_rule,
-    });
-  }, [category, data, isSubmitted]);
-
   useEffect(() => {
     if (!confirmOpen) return;
-    if (confirmSigRef.current !== categorySnapshotSig || !canSubmit) {
+    if (confirmVersionRef.current !== category?.version || !canSubmit) {
       setConfirmOpen(false);
       setSubmitAttempted(true);
       showToast("选手名单或评分规则已更新，请重新核对后再提交", "info");
     }
-  }, [confirmOpen, categorySnapshotSig, canSubmit, showToast]);
+  }, [confirmOpen, category?.version, canSubmit, showToast]);
 
   function updateScoreDraft(participantId: number, value: string) {
     const key = String(participantId);
@@ -381,7 +319,7 @@ export function JudgeScoringPage() {
     setScoreDrafts(nextCat);
     const store = readDraftStore(token);
     store.scores[String(catIdNum)] = nextCat;
-    if (category) store.rule_keys[String(catIdNum)] = ruleScaleKey(category.effective_rule);
+    if (category) store.rule_keys[String(catIdNum)] = category.version;
     writeDraftStore(token, store);
   }
 
@@ -402,7 +340,7 @@ export function JudgeScoringPage() {
     setVoteDraft(next);
     const store = readDraftStore(token);
     store.votes[String(catIdNum)] = next;
-    store.rule_keys[String(catIdNum)] = ruleScaleKey(category.effective_rule);
+    store.rule_keys[String(catIdNum)] = category.version;
     writeDraftStore(token, store);
   }
 
@@ -421,7 +359,7 @@ export function JudgeScoringPage() {
       }
       return;
     }
-    confirmSigRef.current = categorySnapshotSig;
+    confirmVersionRef.current = category?.version ?? "";
     setConfirmOpen(true);
   }
 
@@ -471,11 +409,7 @@ export function JudgeScoringPage() {
       }
 
       // Clear local draft for this category after successful server persistence.
-      const draft = readDraftStore(token);
-      delete draft.scores[String(catIdNum)];
-      delete draft.votes[String(catIdNum)];
-      delete draft.rule_keys[String(catIdNum)];
-      writeDraftStore(token, draft);
+      clearCategoryDraft(token, String(catIdNum));
 
       setConfirmOpen(false);
       showToast("提交成功", "success");
@@ -484,7 +418,6 @@ export function JudgeScoringPage() {
       setConfirmOpen(false);
       if (err instanceof ApiError && err.status === 409 && err.data.code === "RULE_OR_ROSTER_CHANGED") {
         setSubmitError(err.message);
-        showToast("评分规则或选手名单已更新，已自动刷新，请重新核对后再提交", "info");
         void load(true);
       } else {
         setSubmitError(err instanceof ApiError ? err.message : "提交失败，请重试");

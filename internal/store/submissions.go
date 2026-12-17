@@ -126,10 +126,10 @@ func (s *Store) SubmitJudgeScoresTx(
 			return err
 		}
 		rule := domain.ResolveEffectiveRule(cfg, cat, len(participants))
-		if expectedVersion != "" && expectedVersion != domain.CategoryVersion(rule, participants) {
+		if expectedVersion != domain.CategoryVersion(rule, participants) {
 			return reqErrExtra(http.StatusConflict, map[string]any{
 				"code": "RULE_OR_ROSTER_CHANGED",
-			}, "评分规则或选手名单已更新，请重新核对后再提交")
+			}, "评分规则或选手名单已更新，请刷新并重新核对后再提交")
 		}
 		if rule.Mode != domain.ScoringModeScore {
 			return reqErr(http.StatusBadRequest, "该类别当前为投票模式，请使用投票提交")
@@ -269,10 +269,10 @@ func (s *Store) SubmitJudgeVotesTx(
 			return err
 		}
 		rule := domain.ResolveEffectiveRule(cfg, cat, len(participants))
-		if expectedVersion != "" && expectedVersion != domain.CategoryVersion(rule, participants) {
+		if expectedVersion != domain.CategoryVersion(rule, participants) {
 			return reqErrExtra(http.StatusConflict, map[string]any{
 				"code": "RULE_OR_ROSTER_CHANGED",
-			}, "投票规则或选手名单已更新，请重新核对后再提交")
+			}, "投票规则或选手名单已更新，请刷新并重新核对后再提交")
 		}
 		if rule.Mode != domain.ScoringModeVote {
 			return reqErr(http.StatusBadRequest, "该类别当前不是投票模式")

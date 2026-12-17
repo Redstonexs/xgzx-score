@@ -211,11 +211,17 @@ func TestUnsubmittedAndMismatchedRecordsExcludedFromOfficialRankings(t *testing.
 	goodJ := judges[1]
 
 	// Valid submission from goodJ in scCat.
+	cfg, err := st.GetSiteConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scParts := []domain.Participant{sp1, sp2, sp3}
+	scVer := domain.CategoryVersion(ResolveEffectiveRule(cfg, scCat, len(scParts)), scParts)
 	if _, _, err := st.SubmitJudgeScoresTx(ctx, goodJ.Token, scCat.ID, []store.ScoreSubmitEntry{
 		{ParticipantID: sp1.ID, Score: ptrCenti(7000)},
 		{ParticipantID: sp2.ID, Score: ptrCenti(7500)},
 		{ParticipantID: sp3.ID, Score: ptrCenti(8500)},
-	}, ""); err != nil {
+	}, scVer); err != nil {
 		t.Fatal(err)
 	}
 
@@ -274,6 +280,36 @@ func TestUnsubmittedAndMismatchedRecordsExcludedFromOfficialRankings(t *testing.
 	}
 	if len(vtBoard.VotesByJudge) != 0 {
 		t.Fatalf("expected empty VotesByJudge when no valid vote submissions exist, got %+v", vtBoard.VotesByJudge)
+	}
+}
+
+func TestRound4ScoreHubEpochAndVersion(t *testing.T) {
+	st := openServiceTestStore(t)
+	ctx := context.Background()
+	hub := NewScoreHub()
+
+	snap0, raw0, ver0, err := hub.GetSnapshot(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap0.Epoch == "" || snap0.Version != 0 || ver0 != 0 {
+		t.Fatalf("expected non-empty epoch and version=0, got epoch=%q snapVer=%d ver=%d", snap0.Epoch, snap0.Version, ver0)
+	}
+
+	hub.Notify()
+	snap1, raw1, ver1, err := hub.GetSnapshot(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap1.Epoch != snap0.Epoch || snap1.Version != 1 || ver1 != 1 || len(raw0) == 0 || len(raw1) == 0 {
+		t.Fatalf("expected same epoch and monotonic version=1, got epoch0=%q epoch1=%q snapVer=%d ver=%d", snap0.Epoch, snap1.Epoch, snap1.Version, ver1)
+	}
+	restarted, _, _, err := NewScoreHub().GetSnapshot(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.Epoch <= snap1.Epoch || restarted.Version != 0 {
+		t.Fatalf("new hub must start a later epoch at version 0, got %s/%d", restarted.Epoch, restarted.Version)
 	}
 }
 

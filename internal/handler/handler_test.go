@@ -210,9 +210,15 @@ func TestEndToEndAdminAndJudgeFlows(t *testing.T) {
 	cats := boot["categories"].([]any)
 	var cat1Participants []map[string]any
 	var cat2Participants []map[string]any
+	var cat1Ver, cat2Ver string
 	for _, rawCat := range cats {
 		c := rawCat.(map[string]any)
 		cid := int64(c["id"].(float64))
+		if cid == cat1ID {
+			cat1Ver = c["version"].(string)
+		} else if cid == cat2ID {
+			cat2Ver = c["version"].(string)
+		}
 		ps := c["participants"].([]any)
 		for _, p := range ps {
 			pm := p.(map[string]any)
@@ -232,7 +238,8 @@ func TestEndToEndAdminAndJudgeFlows(t *testing.T) {
 		t.Fatalf("pause scoring failed: %d", resp.StatusCode)
 	}
 	resp, _ = doJSON(t, anonClient, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, j1Token), map[string]any{
-		"category_id": cat1ID,
+		"category_id":      cat1ID,
+		"expected_version": cat1Ver,
 		"scores": []map[string]any{
 			{"participant_id": int64(cat1Participants[0]["id"].(float64)), "score": 90},
 			{"participant_id": int64(cat1Participants[1]["id"].(float64)), "score": 85},
@@ -242,8 +249,9 @@ func TestEndToEndAdminAndJudgeFlows(t *testing.T) {
 		t.Fatalf("expected 403 when allow_scoring=false (scores), got %d", resp.StatusCode)
 	}
 	resp, _ = doJSON(t, anonClient, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/votes", ts.URL, j1Token), map[string]any{
-		"category_id":     cat2ID,
-		"participant_ids": []int64{int64(cat2Participants[0]["id"].(float64))},
+		"category_id":      cat2ID,
+		"expected_version": cat2Ver,
+		"participant_ids":  []int64{int64(cat2Participants[0]["id"].(float64))},
 	})
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 when allow_scoring=false (votes), got %d", resp.StatusCode)
@@ -261,8 +269,9 @@ func TestEndToEndAdminAndJudgeFlows(t *testing.T) {
 		})
 	}
 	resp, subResp := doJSON(t, anonClient, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, j1Token), map[string]any{
-		"category_id": cat1ID,
-		"scores":      scoresPayload,
+		"category_id":      cat1ID,
+		"expected_version": cat1Ver,
+		"scores":           scoresPayload,
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("score submit failed: %d %v", resp.StatusCode, subResp)
@@ -270,8 +279,9 @@ func TestEndToEndAdminAndJudgeFlows(t *testing.T) {
 
 	// Duplicate submission returns 409.
 	resp, _ = doJSON(t, anonClient, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, j1Token), map[string]any{
-		"category_id": cat1ID,
-		"scores":      scoresPayload,
+		"category_id":      cat1ID,
+		"expected_version": cat1Ver,
+		"scores":           scoresPayload,
 	})
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 on duplicate score submit, got %d", resp.StatusCode)
@@ -296,9 +306,17 @@ func TestEndToEndAdminAndJudgeFlows(t *testing.T) {
 	}
 
 	// Judge 1 votes in cat2.
-	resp, _ = doJSON(t, anonClient, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/votes", ts.URL, j1Token), map[string]any{
+	resp, missingVer := doJSON(t, anonClient, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/votes", ts.URL, j1Token), map[string]any{
 		"category_id":     cat2ID,
 		"participant_ids": []int64{int64(cat2Participants[0]["id"].(float64))},
+	})
+	if resp.StatusCode != http.StatusConflict || missingVer["code"] != "RULE_OR_ROSTER_CHANGED" {
+		t.Fatalf("expected 409 on vote without expected_version, got %d %v", resp.StatusCode, missingVer)
+	}
+	resp, _ = doJSON(t, anonClient, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/votes", ts.URL, j1Token), map[string]any{
+		"category_id":      cat2ID,
+		"expected_version": cat2Ver,
+		"participant_ids":  []int64{int64(cat2Participants[0]["id"].(float64))},
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("vote submit failed: %d", resp.StatusCode)
@@ -344,8 +362,9 @@ func TestEndToEndAdminAndJudgeFlows(t *testing.T) {
 	_ = delResp.Body.Close()
 
 	resp, _ = doJSON(t, anonClient, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, j1Token), map[string]any{
-		"category_id": cat1ID,
-		"scores":      scoresPayload,
+		"category_id":      cat1ID,
+		"expected_version": cat1Ver,
+		"scores":           scoresPayload,
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("resubmit after admin reset failed: %d", resp.StatusCode)
@@ -473,7 +492,8 @@ func TestAuditRegressionScenarios(t *testing.T) {
 		jTok := jRes["judges"].([]any)[0].(map[string]any)["token"].(string)
 
 		resp, _ = doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, jTok), map[string]any{
-			"category_id": catID,
+			"category_id":      catID,
+			"expected_version": fetchJudgeCatVersion(t, anon, ts.URL, jTok, catID),
 			"scores": []map[string]any{
 				{"participant_id": p1ID, "score": 90},
 				{"participant_id": p2ID, "score": 85},
@@ -529,7 +549,8 @@ func TestAuditRegressionScenarios(t *testing.T) {
 		jTok := j["token"].(string)
 
 		resp, _ := doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, jTok), map[string]any{
-			"category_id": c1ID,
+			"category_id":      c1ID,
+			"expected_version": fetchJudgeCatVersion(t, anon, ts.URL, jTok, c1ID),
 			"scores": []map[string]any{
 				{"participant_id": p1ID, "score": 93},
 				{"participant_id": p2ID, "score": 88},
@@ -755,7 +776,8 @@ func TestAuditRegressionScenarios(t *testing.T) {
 
 		// P2-4: Omit "score" field in one item when score_min=0 -> must return 400!
 		resp, _ = doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, jTok), map[string]any{
-			"category_id": cScoreID,
+			"category_id":      cScoreID,
+			"expected_version": fetchJudgeCatVersion(t, anon, ts.URL, jTok, cScoreID),
 			"scores": []map[string]any{
 				{"participant_id": sPIDs[0], "score": 8},
 				{"participant_id": sPIDs[1], "score": 7},
@@ -790,8 +812,9 @@ func TestAuditRegressionScenarios(t *testing.T) {
 
 		// Submit a 2-vote ballot, then verify P2-1 blocks modifying vote_select_count with 409.
 		resp, _ = doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/votes", ts.URL, jTok), map[string]any{
-			"category_id":     cVoteID,
-			"participant_ids": []int64{v1ID, v2ID},
+			"category_id":      cVoteID,
+			"expected_version": fetchJudgeCatVersion(t, anon, ts.URL, jTok, cVoteID),
+			"participant_ids":  []int64{v1ID, v2ID},
 		})
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("vote submit failed: %d", resp.StatusCode)
@@ -846,11 +869,13 @@ func TestAuditRegressionScenarios(t *testing.T) {
 			"prefix": "评委",
 		})
 		judges := jBatch["judges"].([]any)
+		cVer := fetchJudgeCatVersion(t, anon, ts.URL, judges[0].(map[string]any)["token"].(string), cID)
 		for idx, rawJ := range judges {
 			j := rawJ.(map[string]any)
 			tok := j["token"].(string)
 			resp, subErr := doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, tok), map[string]any{
-				"category_id": cID,
+				"category_id":      cID,
+				"expected_version": cVer,
 				"scores": []map[string]any{
 					{"participant_id": pIDs[0], "score": 90},
 					{"participant_id": pIDs[1], "score": 85},
@@ -1296,4 +1321,199 @@ func TestParticipantRemarkAdminOnlyAndJudgeIsolation(t *testing.T) {
 	if strings.Contains(rawBody, `"remark"`) || strings.Contains(rawBody, updatedRemark) {
 		t.Fatalf("judge bootstrap leaked admin-only remark in response body: %s", rawBody)
 	}
+}
+
+func fetchJudgeCatVersion(t *testing.T, client *http.Client, baseURL, tok string, catID int64) string {
+	t.Helper()
+	resp, boot := doJSON(t, client, http.MethodGet, fmt.Sprintf("%s/api/judge/%s", baseURL, tok), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("fetchJudgeCatVersion bootstrap failed: %d %v", resp.StatusCode, boot)
+	}
+	for _, rawCat := range boot["categories"].([]any) {
+		c := rawCat.(map[string]any)
+		if int64(c["id"].(float64)) == catID {
+			return c["version"].(string)
+		}
+	}
+	t.Fatalf("category %d not found in judge bootstrap", catID)
+	return ""
+}
+
+func TestRound4HandlerInvariants(t *testing.T) {
+	t.Run("P1-1 optimistic locking 409 and partial updates via HTTP", func(t *testing.T) {
+		ts, adminClient, _ := setupTestServer(t)
+		doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{"password": "admin123"})
+
+		_, uRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/users", map[string]any{
+			"username":     "alice",
+			"display_name": "Alice",
+			"role":         "admin",
+			"password":     "pass1234",
+		})
+		uMap := uRes["user"].(map[string]any)
+		uID := int64(uMap["id"].(float64))
+		staleUserVer := uMap["version"].(string)
+
+		// Admin A changes role to viewer with staleUserVer -> succeeds.
+		resp, _ := doJSON(t, adminClient, http.MethodPut, fmt.Sprintf("%s/api/admin/users/%d", ts.URL, uID), map[string]any{
+			"role":             "viewer",
+			"expected_version": staleUserVer,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin A user role update failed: %d", resp.StatusCode)
+		}
+
+		// Admin B tries editing display_name with staleUserVer -> must fail 409!
+		resp, _ = doJSON(t, adminClient, http.MethodPut, fmt.Sprintf("%s/api/admin/users/%d", ts.URL, uID), map[string]any{
+			"display_name":     "Alice Updated",
+			"expected_version": staleUserVer,
+		})
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("expected 409 on stale user expected_version, got %d", resp.StatusCode)
+		}
+
+		// Same for judges.
+		_, cRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/categories", map[string]any{"name": "指定项目"})
+		cID := int64(cRes["category"].(map[string]any)["id"].(float64))
+		_, jRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/judges", map[string]any{"names": []string{"评委甲"}})
+		jMap := jRes["judges"].([]any)[0].(map[string]any)
+		jID := int64(jMap["id"].(float64))
+		staleJudgeVer := jMap["version"].(string)
+
+		resp, _ = doJSON(t, adminClient, http.MethodPut, fmt.Sprintf("%s/api/admin/judges/%d", ts.URL, jID), map[string]any{
+			"all_categories_allowed": false,
+			"allowed_category_ids":   []int64{cID},
+			"expected_version":       staleJudgeVer,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin A judge permission update failed: %d", resp.StatusCode)
+		}
+		resp, _ = doJSON(t, adminClient, http.MethodPut, fmt.Sprintf("%s/api/admin/judges/%d", ts.URL, jID), map[string]any{
+			"name":             "评委甲改名",
+			"expected_version": staleJudgeVer,
+		})
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("expected 409 on stale judge expected_version, got %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("P1-2 missing expected_version rejected 409 & P1-3 scoreboard includes epoch and monotonic version", func(t *testing.T) {
+		ts, adminClient, _ := setupTestServer(t)
+		anon := &http.Client{Timeout: 5 * time.Second}
+		doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{"password": "admin123"})
+
+		_, cRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/categories", map[string]any{"name": "分数组", "scoring_mode": "score"})
+		cID := int64(cRes["category"].(map[string]any)["id"].(float64))
+		_, pRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/participants", map[string]any{"category_id": cID, "name": "选手1"})
+		pID := int64(pRes["participant"].(map[string]any)["id"].(float64))
+		_, jRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/judges", map[string]any{"names": []string{"J1"}})
+		tok := jRes["judges"].([]any)[0].(map[string]any)["token"].(string)
+
+		resp, sc0 := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/admin/scores", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("get scores failed: %d", resp.StatusCode)
+		}
+		v0 := uint64(sc0["version"].(float64))
+		epoch0 := sc0["epoch"].(string)
+		if epoch0 == "" {
+			t.Fatal("expected non-empty scoreboard epoch")
+		}
+
+		// Submit without expected_version -> 409 RULE_OR_ROSTER_CHANGED
+		resp, errBody := doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, tok), map[string]any{
+			"category_id": cID,
+			"scores":      []map[string]any{{"participant_id": pID, "score": 90}},
+		})
+		if resp.StatusCode != http.StatusConflict || errBody["code"] != "RULE_OR_ROSTER_CHANGED" {
+			t.Fatalf("expected 409 RULE_OR_ROSTER_CHANGED without expected_version, got %d %v", resp.StatusCode, errBody)
+		}
+
+		// Valid submit increments scoreboard version.
+		ver := fetchJudgeCatVersion(t, anon, ts.URL, tok, cID)
+		resp, _ = doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, tok), map[string]any{
+			"category_id":      cID,
+			"expected_version": ver,
+			"scores":           []map[string]any{{"participant_id": pID, "score": 90}},
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("valid submit failed: %d", resp.StatusCode)
+		}
+		_, sc1 := doJSON(t, adminClient, http.MethodGet, ts.URL+"/api/admin/scores", nil)
+		v1 := uint64(sc1["version"].(float64))
+		if sc1["epoch"].(string) != epoch0 || v1 <= v0 {
+			t.Fatalf("expected monotonic version increase on same epoch, got epoch0=%s v0=%d epoch1=%v v1=%d", epoch0, v0, sc1["epoch"], v1)
+		}
+	})
+
+	t.Run("P1-4 clientIP honors TrustProxy", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/login", nil)
+		req.RemoteAddr = "198.51.100.9:54321"
+		req.Header.Set("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
+		req.Header.Set("X-Real-IP", "203.0.113.20")
+
+		if got := clientIP(req, false); got != "198.51.100.9" {
+			t.Fatalf("TrustProxy=false must ignore forwarded headers and strip port, got %q", got)
+		}
+		if got := clientIP(req, true); got != "203.0.113.10" {
+			t.Fatalf("TrustProxy=true must honor X-Forwarded-For first IP, got %q", got)
+		}
+
+		// Exercise the router too: RealIP must not rewrite RemoteAddr before rate limiting.
+		srv := NewServer(config.Config{TrustProxy: false}, nil, nil, nil)
+		srv.loginLimiter = service.NewRateLimiter(1, time.Minute)
+		router := srv.Router(nil)
+		for i, want := range []int{http.StatusBadRequest, http.StatusTooManyRequests} {
+			req := httptest.NewRequest(http.MethodPost, "/api/admin/login", nil)
+			req.RemoteAddr = fmt.Sprintf("198.51.100.9:%d", 54321+i)
+			req.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", 10+i))
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Fatalf("login attempt %d: got %d, want %d", i+1, w.Code, want)
+			}
+		}
+	})
+
+	t.Run("P2-3 omitting remark preserves existing remark on PUT & P2-4 enforces 500-rune limit", func(t *testing.T) {
+		ts, adminClient, _ := setupTestServer(t)
+		doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{"password": "admin123"})
+
+		_, cRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/categories", map[string]any{"name": "备注保留组"})
+		cID := int64(cRes["category"].(map[string]any)["id"].(float64))
+		_, pRes := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/participants", map[string]any{
+			"category_id": cID,
+			"name":        "1号",
+			"remark":      "保留实名",
+		})
+		pID := int64(pRes["participant"].(map[string]any)["id"].(float64))
+
+		// Update without remark key -> keeps "保留实名"
+		resp, upRes := doJSON(t, adminClient, http.MethodPut, fmt.Sprintf("%s/api/admin/participants/%d", ts.URL, pID), map[string]any{
+			"category_id": cID,
+			"name":        "1号改名",
+		})
+		if resp.StatusCode != http.StatusOK || upRes["participant"].(map[string]any)["remark"] != "保留实名" {
+			t.Fatalf("omitting remark must preserve existing remark, got %d %v", resp.StatusCode, upRes)
+		}
+
+		// Explicit empty remark clears it
+		resp, upRes2 := doJSON(t, adminClient, http.MethodPut, fmt.Sprintf("%s/api/admin/participants/%d", ts.URL, pID), map[string]any{
+			"category_id": cID,
+			"name":        "1号改名",
+			"remark":      "",
+		})
+		if resp.StatusCode != http.StatusOK || upRes2["participant"].(map[string]any)["remark"] != "" {
+			t.Fatalf("explicit empty remark must clear remark, got %d %v", resp.StatusCode, upRes2)
+		}
+
+		tooLong := strings.Repeat("a", 501)
+		resp, _ = doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/admin/participants", map[string]any{
+			"category_id": cID,
+			"name":        "超长",
+			"remark":      tooLong,
+		})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 on >500 rune remark, got %d", resp.StatusCode)
+		}
+	})
 }

@@ -35,6 +35,7 @@ func serializeAdminUser(u domain.AdminUser) map[string]any {
 		"display_name": u.DisplayName,
 		"role":         u.Role,
 		"is_active":    u.IsActive,
+		"version":      domain.AdminUserVersion(u),
 		"created_at":   u.CreatedAt,
 		"updated_at":   u.UpdatedAt,
 	}
@@ -114,7 +115,7 @@ func (s *Server) requireManager(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.loginLimiter.Allow("login:" + clientIP(r)) {
+	if !s.loginLimiter.Allow("login:" + clientIP(r, s.cfg.TrustProxy)) {
 		writeError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
 		return
 	}

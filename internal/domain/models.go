@@ -129,6 +129,7 @@ type Judge struct {
 	AllCategoriesAllowed bool      `json:"all_categories_allowed"`
 	ScoringURL           string    `json:"scoring_url,omitempty"`
 	QRCodeURL            string    `json:"qrcode_url,omitempty"`
+	Version              string    `json:"version,omitempty"`
 	CreatedAt            time.Time `json:"created_at"`
 }
 

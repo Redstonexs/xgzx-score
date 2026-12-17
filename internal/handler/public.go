@@ -158,7 +158,7 @@ func (s *Server) handleJudgeBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) allowJudgeSubmit(r *http.Request, token string) bool {
-	if !s.ipSubmitLimiter.Allow("submit:ip:" + clientIP(r)) {
+	if !s.ipSubmitLimiter.Allow("submit:ip:" + clientIP(r, s.cfg.TrustProxy)) {
 		return false
 	}
 	return s.judgeSubmitLimiter.Allow("submit:tok:" + strings.TrimSpace(token))

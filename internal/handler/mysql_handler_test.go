@@ -232,6 +232,8 @@ func TestMySQLFullHTTPAndSSEWorkflow(t *testing.T) {
 	}
 
 	// Submit scores concurrently from all 6 judges (testing MySQL multi-conn + rate limit isolation).
+	scoreVer := fetchJudgeCatVersion(t, anon, ts.URL, tokens[0], scoreCatID)
+	voteVer := fetchJudgeCatVersion(t, anon, ts.URL, tokens[0], voteCatID)
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(tokens)*2)
 	for idx, tok := range tokens {
@@ -240,7 +242,8 @@ func TestMySQLFullHTTPAndSSEWorkflow(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			r, b := doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/scores", ts.URL, tok), map[string]any{
-				"category_id": scoreCatID,
+				"category_id":      scoreCatID,
+				"expected_version": scoreVer,
 				"scores": []map[string]any{
 					{"participant_id": scorePIDs[0], "score": 90 + idx},
 					{"participant_id": scorePIDs[1], "score": 80 + idx},
@@ -251,8 +254,9 @@ func TestMySQLFullHTTPAndSSEWorkflow(t *testing.T) {
 				return
 			}
 			r2, b2 := doJSON(t, anon, http.MethodPost, fmt.Sprintf("%s/api/judge/%s/votes", ts.URL, tok), map[string]any{
-				"category_id":     voteCatID,
-				"participant_ids": []int64{votePIDs[0], votePIDs[1]},
+				"category_id":      voteCatID,
+				"expected_version": voteVer,
+				"participant_ids":  []int64{votePIDs[0], votePIDs[1]},
 			})
 			if r2.StatusCode != http.StatusOK {
 				errCh <- fmt.Errorf("judge %d vote submit HTTP %d: %v", idx, r2.StatusCode, b2)

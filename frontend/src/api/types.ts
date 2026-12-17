@@ -24,6 +24,7 @@ export interface AdminUser {
   display_name: string;
   role: UserRole;
   is_active: boolean;
+  version: string;
   created_at: string;
   updated_at: string;
 }
@@ -109,6 +110,7 @@ export interface Judge {
   all_categories_allowed: boolean;
   scoring_url?: string;
   qrcode_url?: string;
+  version: string;
   created_at: string;
 }
 
@@ -221,6 +223,8 @@ export interface ScoreboardJudge {
 }
 
 export interface ScoreboardSnapshot {
+  epoch: string;
+  version: number;
   summary: ScoreboardSummary;
   judges: ScoreboardJudge[];
   categories: CategoryScoreboard[];
